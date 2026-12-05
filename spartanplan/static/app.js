@@ -28,7 +28,7 @@ function clock(value) {
 
 function preferences() {
   return {
-    term: $("term").value.trim(),
+    term: `${$("season").value} ${$("year").value}`.trim(),
     units: Number($("units").value),
     earliest: clock($("earliest").value),
     latest: clock($("latest").value),
@@ -624,7 +624,7 @@ $("ask").addEventListener("submit", async (event) => {
 
 $("run-mode").addEventListener("change", () => {
   $("mode-note-text").textContent = $("run-mode").value === "browser"
-    ? "After you approve, Chrome opens MySJSU. You log in. Finish Enrolling is never clicked."
+    ? "After you approve, Chrome opens MySJSU. You log in. It opens the enrollment shopping cart and selects the semester you chose. Finish Enrolling is never clicked."
     : "Demo cart only. MySJSU is not contacted.";
 });
 

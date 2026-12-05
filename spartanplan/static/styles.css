@@ -203,7 +203,7 @@ main { max-width: 76rem; margin: 0 auto; padding: 1.2rem 1.5rem 2.8rem; }
   border-radius: 999px;
   padding: 0.5rem 0.95rem;
 }
-.tab.is-on, .primary {
+.tab.is-on, .actions button.primary, button.primary {
   background: var(--navy);
   color: white;
 }

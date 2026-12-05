@@ -15,6 +15,12 @@ from spartanplan.browser_cart import (
     host_ok,
     looks_like_auth_page,
     page_matches_cart,
+    shopping_cart_nav_allowed,
+    term_change_allowed,
+    _on_shopping_cart,
+    _on_term_picker,
+    _term_label,
+    _term_row_matches,
 )
 from spartanplan.cart import place_cart
 from spartanplan.catalog import close_section, reset_overrides, sections_for
@@ -182,3 +188,29 @@ class CartTests(unittest.TestCase):
         add = decide_action("Enrollment Shopping Cart\nClass Nbr", ["Finish Enrolling", "Add to Cart"], "28011", [])
         self.assertEqual(add["action"], "add")
         self.assertEqual(add["button"], "Add to Cart")
+
+    def test_term_choice_targets_the_shopping_cart_semester(self):
+        self.assertTrue(shopping_cart_nav_allowed("Enrollment Shopping Cart"))
+        self.assertTrue(shopping_cart_nav_allowed("Shopping Cart"))
+        self.assertFalse(shopping_cart_nav_allowed("Finish Enrolling"))
+        self.assertFalse(shopping_cart_nav_allowed("Add to Shopping Cart"))
+        self.assertTrue(term_change_allowed("Change Term"))
+        self.assertFalse(term_change_allowed("Continue"))
+        self.assertTrue(_term_label("Spring 2027", "Spring 2027"))
+        self.assertTrue(_term_label("2027 Spring", "Spring 2027"))
+        self.assertFalse(_term_label("Spring 2027 Finish Enrolling", "Spring 2027"))
+        self.assertTrue(_on_term_picker("Select Term\nSelect a term then select Continue.\nSpring 2027"))
+        self.assertFalse(_on_term_picker("Enter Class Number\nSelect Term"))
+        self.assertFalse(_on_shopping_cart("Student Center\nEnrollment Shopping Cart"))
+        self.assertTrue(_on_shopping_cart("Enrollment Shopping Cart\nChange Term\nSpring 2027"))
+        self.assertTrue(_on_shopping_cart("Enter Class Number\nClass Nbr"))
+        row = "Spring 2027\nUndergraduate\nSan Jose State University"
+        self.assertTrue(_term_row_matches(row, "Spring 2027"))
+        self.assertFalse(_term_row_matches("Fall 2026\nUndergraduate\nSan Jose State University", "Spring 2027"))
+        self.assertTrue(_term_row_matches("Winter Session 2027\nUndergraduate", "Winter 2027"))
+        self.assertFalse(
+            _term_row_matches(
+                "Fall 2026\nUndergraduate\nWinter Session 2027\nSpring 2027",
+                "Spring 2027",
+            )
+        )

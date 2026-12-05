@@ -12,6 +12,7 @@ treated as production-ready.
 from __future__ import annotations
 
 import logging
+import re
 import time
 from urllib.parse import urlparse
 
@@ -536,6 +537,153 @@ def _term_matches(text: str, term: str) -> bool:
     return bool(words) and all(word in hay for word in words)
 
 
+def _term_label(text: str, term: str) -> bool:
+    """A short control label for the chosen semester, in either word order."""
+    compact = " ".join((text or "").split())
+    if not compact or len(compact) > 48 or not _term_matches(compact, term):
+        return False
+    blocked = ("finish", "drop", "swap", "delete", "payment", "submit", "proceed")
+    return not any(word in compact.lower() for word in blocked)
+
+
+def _term_heads(term: str) -> set[str]:
+    """Labels the Select Term list may use for this semester."""
+    wanted = " ".join((term or "").lower().split())
+    heads = {wanted} if wanted else set()
+    parts = wanted.split()
+    if len(parts) == 2 and parts[0] == "winter":
+        heads.add(f"winter session {parts[1]}")
+    return heads
+
+
+def _term_row_matches(text: str, term: str) -> bool:
+    """A Select Term row: the semester on the first line, career and campus underneath."""
+    lines = [" ".join(line.split()) for line in (text or "").splitlines() if line.strip()]
+    if not lines:
+        return False
+    heads = _term_heads(term)
+    head = lines[0].lower()
+    if head in heads:
+        return True
+    blob = " ".join(lines).lower()
+    if len(blob) > 140:
+        return False
+    return any(blob == name or blob.startswith(name + " ") for name in heads)
+
+
+def shopping_cart_nav_allowed(label: str) -> bool:
+    text = " ".join((label or "").lower().split())
+    if text in {"enrollment shopping cart", "enrollment: shopping cart", "shopping cart"}:
+        return True
+    return False
+
+
+def term_change_allowed(label: str) -> bool:
+    text = " ".join((label or "").lower().split())
+    return text in {"change term", "select term"}
+
+
+def _on_term_picker(text: str) -> bool:
+    body = (text or "").lower()
+    if "enter class number" in body or "finish enrolling" in body:
+        return False
+    return "select term" in body or "select a term" in body or "select the term" in body
+
+
+def _on_shopping_cart(text: str) -> bool:
+    """True on the cart itself. A homepage link named Shopping Cart does not count."""
+    body = (text or "").lower()
+    if "enter class number" in body or "class nbr" in body:
+        return True
+    if "shopping cart" not in body:
+        return False
+    return any(
+        marker in body
+        for marker in ("change term", "cart is empty", "no classes", "added to your shopping cart")
+    )
+
+
+def _click_labeled(page, allow) -> bool:
+    """Click a visible link or button whose label the predicate accepts."""
+    if _password_visible(page) or looks_like_finish_page(_page_text(page)):
+        return False
+    candidates = []
+    for frame in page.frames:
+        try:
+            locator = frame.locator("a, button")
+            count = min(locator.count(), 120)
+        except Exception:
+            continue
+        for index in range(count):
+            item = locator.nth(index)
+            try:
+                if not item.is_visible():
+                    continue
+                text = _control_label(item)
+            except Exception:
+                continue
+            if not allow(text):
+                continue
+            candidates.append((len(" ".join(text.split())), item))
+    candidates.sort(key=lambda pair: pair[0], reverse=True)
+    for _, item in candidates:
+        try:
+            item.scroll_into_view_if_needed(timeout=1000)
+        except Exception:
+            pass
+        try:
+            item.click(timeout=2500)
+            return True
+        except Exception:
+            try:
+                item.click(timeout=1500, force=True)
+                return True
+            except Exception:
+                continue
+    return False
+
+
+def _choose_menu_option(page, names: set[str]) -> bool:
+    """Pick a PeopleSoft action-menu option, then Go. Never used for Finish Enrolling."""
+    if looks_like_finish_page(_page_text(page)):
+        return False
+    for frame in page.frames:
+        try:
+            selects = frame.locator("select")
+            count = min(selects.count(), 8)
+        except Exception:
+            continue
+        for index in range(count):
+            select = selects.nth(index)
+            try:
+                labels = select.locator("option").all_inner_texts()
+            except Exception:
+                continue
+            for label in labels:
+                if " ".join(label.lower().split()) not in names:
+                    continue
+                select.select_option(label=label.strip())
+                go = frame.locator("input[value='Go' i]")
+                if go.count() and not looks_like_finish_page(_page_text(page)):
+                    go.first.click()
+                return True
+    return False
+
+
+def _open_enrollment_shopping_cart(page) -> bool:
+    """Leave the signed-in homepage for the enrollment shopping cart."""
+    names = {"enrollment shopping cart", "enrollment: shopping cart"}
+    if _click_labeled(page, shopping_cart_nav_allowed):
+        return True
+    if _choose_menu_option(page, names):
+        return True
+    if _click_labeled(page, lambda label: " ".join((label or "").lower().split()) == "enrollment"):
+        page.wait_for_timeout(700)
+        if _click_labeled(page, shopping_cart_nav_allowed) or _choose_menu_option(page, names | {"shopping cart"}):
+            return True
+    return False
+
+
 def _choose_add_classes(page) -> bool:
     for frame in page.frames:
         try:
@@ -567,31 +715,159 @@ def _choose_add_classes(page) -> bool:
     return False
 
 
-def _select_term(page, term: str) -> bool:
+def _select_term_radio(page, term: str) -> bool:
+    best = None
+    best_len = 10**9
     for frame in page.frames:
         try:
             radios = frame.locator("input[type='radio']")
-            count = min(radios.count(), 15)
+            count = min(radios.count(), 20)
         except Exception:
             continue
         for index in range(count):
             radio = radios.nth(index)
             try:
-                row_text = radio.evaluate("el => ((el.closest('tr') || el.parentElement || el).innerText || '')")
+                row_text = radio.evaluate(
+                    "el => ((el.closest('tr') || el.closest('label') || el.parentElement || el).innerText || '')"
+                )
             except Exception:
                 continue
-            if not _term_matches(row_text, term):
+            if not _term_label(row_text, term):
                 continue
-            radio.check()
-            _click_step(page, "Continue")
-            page.wait_for_timeout(1200)
+            compact_len = len(" ".join(row_text.split()))
+            if compact_len < best_len:
+                best = radio
+                best_len = compact_len
+    if best is None:
+        return False
+    try:
+        best.scroll_into_view_if_needed(timeout=1000)
+    except Exception:
+        pass
+    try:
+        best.click(timeout=2500)
+        return True
+    except Exception:
+        try:
+            best.check(force=True)
+            return True
+        except Exception:
+            return False
+
+
+def _select_term_option(page, term: str) -> bool:
+    for frame in page.frames:
+        try:
+            selects = frame.locator("select")
+            count = min(selects.count(), 8)
+        except Exception:
+            continue
+        for index in range(count):
+            select = selects.nth(index)
+            try:
+                labels = select.locator("option").all_inner_texts()
+            except Exception:
+                continue
+            matches = [label.strip() for label in labels if _term_label(label, term)]
+            if not matches:
+                continue
+            matches.sort(key=len)
+            select.select_option(label=matches[0])
             return True
     return False
 
 
+def _activate(item) -> bool:
+    """Click a term row. PeopleSoft listens on the row, not only the blue label."""
+    try:
+        item.scroll_into_view_if_needed(timeout=1000)
+    except Exception:
+        pass
+    try:
+        item.click(timeout=2500)
+        return True
+    except Exception:
+        pass
+    try:
+        item.evaluate(
+            """el => {
+              const row = el.closest('a, button, [role="link"], [role="button"], li, .ps-link, .ps_grid-row, .ps_box-grid-row') || el;
+              row.click();
+            }"""
+        )
+        return True
+    except Exception:
+        return False
+
+
+def _click_term_row(page, term: str) -> bool:
+    """Click Spring 2027 (or the chosen term) on the fluid Select Term list."""
+    if _password_visible(page) or looks_like_finish_page(_page_text(page)):
+        return False
+    labels = []
+    for head in _term_heads(term):
+        parts = head.split()
+        labels.append(" ".join(part.capitalize() if part != "sjsu" else part for part in parts))
+        labels.append(head)
+    seen = []
+    for label in labels:
+        if label not in seen:
+            seen.append(label)
+    for frame in page.frames:
+        for label in seen:
+            try:
+                locator = frame.get_by_text(re.compile(rf"^{re.escape(label)}$", re.I))
+                count = min(locator.count(), 6)
+            except Exception:
+                continue
+            for index in range(count):
+                item = locator.nth(index)
+                try:
+                    if not item.is_visible():
+                        continue
+                except Exception:
+                    continue
+                if _activate(item):
+                    return True
+        try:
+            rows = frame.locator("a, [role='link'], .ps-link, li, .ps_grid-row, .ps_box-grid-row, [id*='TERM']")
+            count = min(rows.count(), 40)
+        except Exception:
+            continue
+        for index in range(count):
+            item = rows.nth(index)
+            try:
+                if not item.is_visible():
+                    continue
+                text = item.inner_text(timeout=400)
+            except Exception:
+                continue
+            if not _term_row_matches(text, term):
+                continue
+            if _activate(item):
+                return True
+    return False
+
+
+def _select_term(page, term: str) -> bool:
+    """Click the chosen semester. The fluid list has no Continue button."""
+    if looks_like_finish_page(_page_text(page)) or _password_visible(page):
+        return False
+    if _click_term_row(page, term):
+        page.wait_for_timeout(1200)
+        return True
+    if not (_select_term_radio(page, term) or _select_term_option(page, term)):
+        return False
+    page.wait_for_timeout(400)
+    if not looks_like_finish_page(_page_text(page)):
+        _click_step(page, "Continue")
+        page.wait_for_timeout(1200)
+    return True
+
+
 def _open_add_classes(page, term: str) -> bool:
-    """Reach the class-number box. Stops before any enrollment submission."""
-    deadline = time.time() + 25
+    """Open the enrollment shopping cart on the chosen semester, then the class-number box."""
+    deadline = time.time() + 40
     term_chosen = False
     while time.time() < deadline:
         if not host_ok(page.url):
@@ -599,18 +875,33 @@ def _open_add_classes(page, term: str) -> bool:
         if _password_visible(page):
             page.wait_for_timeout(500)
             continue
-        if _class_field_anywhere(page) is not None:
-            if not term_chosen:
-                term_chosen = _select_term(page, term) or term_chosen
-            if _class_field_anywhere(page) is not None:
-                return True
+        body = _page_text(page)
+        if looks_like_finish_page(body):
+            return False
+        picker = _on_term_picker(body)
+        cart = _on_shopping_cart(body)
+        if picker:
+            _select_term(page, term)
+            page.wait_for_timeout(800)
+            continue
+        if cart and not term_chosen and not _term_matches(body, term):
+            if _click_labeled(page, term_change_allowed):
+                page.wait_for_timeout(900)
+                continue
+        if cart and _term_matches(body, term) and not picker:
+            term_chosen = True
+        if not cart and not picker:
+            if _open_enrollment_shopping_cart(page):
+                page.wait_for_timeout(1200)
+                continue
+        if _class_field_anywhere(page) is not None and (term_chosen or _term_matches(body, term)):
+            return True
         if _choose_add_classes(page):
             page.wait_for_timeout(1200)
             continue
-        if not term_chosen:
-            term_chosen = _select_term(page, term)
         page.wait_for_timeout(700)
-    return _class_field_anywhere(page) is not None
+    body = _page_text(page)
+    return _class_field_anywhere(page) is not None and (term_chosen or _term_matches(body, term))
 
 
 def _place_one_class(page, class_number: str, course_id: str | None = None) -> str:
@@ -674,7 +965,7 @@ def _live_add(page, payload: dict, meetings: list[dict]) -> dict:
     term = payload.get("semester") or payload.get("term") or "Spring 2027"
     if not _open_add_classes(page, term):
         return _stopped(
-            "Signed in, but the Add Classes page did not appear. The browser is still open. "
+            f"Signed in, but the {term} enrollment shopping cart did not open. The browser is still open. "
             "Finish Enrolling was not clicked.",
             [],
             payload,
