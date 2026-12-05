@@ -5,7 +5,7 @@
 
 SpartanPlan is a Fetch.ai multi-agent SJSU course planner. A student uploads a degree audit, unofficial transcript (text or PDF), transfer-credit report, or academic roadmap. A coordinator routes that work to specialist uAgents, which read the documents, map remaining BS Computer Science requirements, search the catalog and published class schedule, check prerequisites, build conflict-free schedules with OR-Tools, rank them, and surface Rate My Professors scores. After the student approves a specific class list, an enrollment agent adds those classes to the one.SJSU shopping cart and stops. It never clicks Finish Enrolling.
 
-The student only talks to the coordinator. Specialists answer with structured results that include confidence and a source whenever a fact is uncertain. Start it with `python agent.py` or `python -m spartanplan`. That process is a Fetch.ai `Bureau`: one coordinator and nine specialists on the `spartanplan` protocol. The coordinator also speaks the Fetch.ai chat protocol so ASI:One can reach it when `SPARTAN_USE_MAILBOX=true`.
+The student only talks to the coordinator. Specialists answer with structured results that include confidence and a source whenever a fact is uncertain. Start it with `python agent.py` or `python -m spartanplan`. That process is a Fetch.ai `Bureau`: one coordinator and nine specialists on the `spartanplan` protocol. The coordinator also speaks the Fetch.ai chat protocol so ASI:One can reach it when `SPARTAN_USE_MAILBOX=true`. Over chat, planning status is held until schedules are ready, then one spoken reply lists the options; the same session continues with select / approve.
 
 ## Agents
 
@@ -46,7 +46,7 @@ python -m spartanplan.demo
 
 ## Demo
 
-Maya Chen is a junior in Computer Science. Her sample transcript, degree audit, AP credit report, and roadmap are in `samples/spartanplan/`, including an unofficial transcript PDF (`SpartanPlan_Demo_Transcript_With_Major.pdf`). The default request is Spring 2027, 15 units, no class before 10:00, and Fridays off.
+Maya Chen is a junior in Computer Science. Her sample transcript, degree audit, AP credit report, and roadmap are in `samples/spartanplan/`, including an unofficial transcript PDF (`SpartanPlan_Demo_Transcript_With_Major.pdf`) and a short test transcript (`maya_chen_test_transcript.txt`). The default request is Spring 2027, 15 units, no class before 10:00, and Fridays off.
 
 Come back after a plan and ask:
 
@@ -55,6 +55,22 @@ Come back after a plan and ask:
 - Did any of my selected classes fill up?
 - Find a replacement for CS 146.
 - Show me the schedule with Fridays off.
+
+## ASI:One chat
+
+With the bureau running and the mailbox connected, mention `@spartanplan` in ASI:One. Chat commands map onto the same desk actions:
+
+| Say | What happens |
+| --- | --- |
+| `plan demo` | Runs Maya Chen in **browser** mode (Spring 2027). Opens Chrome for cart after approval. |
+| `plan demo Fall 2026` | Same demo for another semester (units can be named the same way). |
+| `plan demo mock` | Demo with the simulated cart (no MySJSU login). |
+| `select 1` | Picks the ranked schedule (also `pick 2`, `choose schedule 3`). |
+| `approve` | Confirms adding those class numbers to the shopping cart. |
+| `cancel` / `no` | Clears the pending cart confirmation. |
+| `recheck seats` | Asks MonitoringAgent to recheck open seats. |
+
+Follow-up questions use the saved session the same way as the web desk. Timeline chatter is rewritten into short spoken sentences so ASI:One can read the plan aloud. The web desk at http://127.0.0.1:8080 remains the full interface.
 
 ## Modes
 
@@ -80,7 +96,7 @@ Live Add-to-Cart clicks stay **disabled by default** (`SPARTAN_LIVE_CART=false`)
 | Local CS catalog | Descriptions, units, prerequisites |
 | Published SJSU class schedule (`SPARTAN_SCHEDULE=live`) | Class numbers, times, rooms, instructors, open seats for the chosen term; falls back to demo sections if fetch fails |
 | Rate My Professors | Instructor scores shown on the desk (SJSU school search) |
-| Optional LLM | Natural-language preference parsing and short schedule explanations when `SPARTAN_LLM_API_KEY` or `OPENAI_API_KEY` is set; otherwise rule-based |
+| Optional LLM | Natural-language preference parsing, schedule explanations, and some free-form chat answers when `SPARTAN_LLM_API_KEY` or `OPENAI_API_KEY` is set; otherwise rule-based |
 
 ## Tests
 
@@ -88,7 +104,7 @@ Live Add-to-Cart clicks stay **disabled by default** (`SPARTAN_LIVE_CART=false`)
 python -m unittest discover -s tests/spartanplan -v
 ```
 
-The tests cover document parsing (including unofficial transcripts), requirement matching, prerequisite validation, schedule conflicts, ranking, shopping-cart placement, routing, schedule feed, and Rate My Professors lookups. They do not need an API key or a browser.
+The tests cover document parsing (including unofficial transcripts), requirement matching, prerequisite validation, schedule conflicts, ranking, shopping-cart placement, routing, ASI:One chat commands and spoken replies, schedule feed, and Rate My Professors lookups. They do not need an API key or a browser.
 
 ## Configuration
 
@@ -112,6 +128,6 @@ SpartanPlan runs the demo with no keys. Copy `.env.example` for optional overrid
 | `SPARTAN_LLM_MODEL` | `gpt-4o-mini` | Model name |
 | `SPARTAN_COORDINATOR_SEED` and the other `SPARTAN_*_SEED` values | local dev seeds | Stable agent addresses |
 
-The coordinator speaks the Fetch.ai chat protocol, so ASI:One can message it after the mailbox is connected. While `python agent.py` is running, open the Agentverse inspector link printed at startup, sign in, and choose **Connect** then **Mailbox**. In ASI:One, mention `@spartanplan`. `plan demo` runs Maya Chen's plan. The web desk remains the full interface.
+While `python agent.py` is running, open the Agentverse inspector link printed at startup, sign in, and choose **Connect** then **Mailbox**. Agent construction retries flaky Fetch testnet registration queries a few times before failing.
 
 Logs are written to `spartanplan/data/logs/spartanplan.log`. A specialist that times out is retried, then the coordinator stops and reports that nothing was enrolled.
