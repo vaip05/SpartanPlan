@@ -136,6 +136,13 @@ def next_relaxation(prefs: dict) -> tuple[dict, str] | None:
         updated["max_campus_days"] = cap + 1
         return updated, f"raising the campus-day cap from {cap} to {cap + 1}"
 
+    if not prefs.get("unit_flex"):
+        updated = dict(prefs)
+        updated["unit_flex"] = True
+        low = max(3, prefs["units"] - 12)
+        high = min(18, prefs["units"] + 3)
+        return updated, f"allowing {low} to {high} units instead of exactly {prefs['units']}"
+
     if prefs.get("instruction_mode") not in (None, "any"):
         updated = dict(prefs)
         updated["instruction_mode"] = "any"
@@ -165,10 +172,5 @@ def next_relaxation(prefs: dict) -> tuple[dict, str] | None:
         updated["friday_off"] = False
         updated["preferred_days"] = list(WEEKDAYS)
         return updated, "allowing Friday classes"
-
-    if not prefs.get("unit_flex"):
-        updated = dict(prefs)
-        updated["unit_flex"] = True
-        return updated, f"allowing {max(6, prefs['units'] - 3)} to {min(18, prefs['units'] + 3)} units instead of exactly {prefs['units']}"
 
     return None

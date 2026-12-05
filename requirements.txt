@@ -2,3 +2,6 @@ uagents==0.26.1
 uagents-core==0.4.12
 python-dotenv
 playwright>=1.40.0
+beautifulsoup4
+pandas
+ortools

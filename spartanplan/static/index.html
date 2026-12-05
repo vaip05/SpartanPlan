@@ -94,11 +94,11 @@
           <label>Run mode
             <select id="run-mode">
               <option value="mock">Demo cart (simulated one.SJSU)</option>
-              <option value="browser">Browser cart (you log in)</option>
+              <option value="browser" selected>Browser cart (you log in)</option>
             </select>
           </label>
         </form>
-        <p id="mode-note" class="note">Mock mode never contacts MySJSU. Browser mode opens a headed Chromium window after you approve, waits for you to log in (including Duo), never stores passwords or cookies, and keeps live Add-to-Cart clicks disabled until SPARTAN_LIVE_CART=true.</p>
+        <p id="mode-note" class="note">After you approve, headed Google Chrome opens MySJSU. Log in and complete Duo yourself. SpartanPlan then enters the approved class numbers into the shopping cart. Passwords and cookies are never stored. Finish Enrolling is never clicked.</p>
         <p id="form-error" class="error" hidden></p>
       </section>
 

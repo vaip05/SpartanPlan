@@ -1,8 +1,13 @@
+import os
+
+os.environ["SPARTAN_SCHEDULE"] = "demo"
+
 import unittest
 
 from spartanplan.browser_cart import (
     assert_click_allowed,
     button_allowed,
+    cart_step_allowed,
     decide_action,
     host_ok,
     looks_like_auth_page,
@@ -98,6 +103,19 @@ class CartTests(unittest.TestCase):
         self.assertFalse(result["enrolled"])
         self.assertEqual(result["status"], "not_changed")
 
+    def test_an_already_full_section_does_not_block_the_open_ones(self):
+        meetings = [dict(row) for row in self.schedule["meetings"]]
+        meetings[0]["status"] = "closed"
+        meetings[0]["seats_open"] = 0
+        close_section(meetings[0]["class_number"])
+        numbers = [str(row["class_number"]) for row in meetings]
+        result = place_cart(self._payload(meetings=meetings, class_numbers=numbers))
+
+        self.assertFalse(result["enrolled"])
+        self.assertNotIn(str(meetings[0]["class_number"]), result["class_numbers"])
+        self.assertIn(str(meetings[1]["class_number"]), result["class_numbers"])
+        self.assertEqual(result["summary"]["failed_count"], 1)
+
     def test_duplicate_class_numbers_are_skipped_in_mock(self):
         meetings = list(self.schedule["meetings"])
         meetings.append(dict(meetings[0]))
@@ -127,6 +145,11 @@ class CartTests(unittest.TestCase):
         self.assertFalse(button_allowed("Enroll"))
         self.assertTrue(button_allowed("Add to Cart"))
         self.assertTrue(button_allowed("Add to Shopping Cart"))
+        self.assertTrue(cart_step_allowed("Enter"))
+        self.assertTrue(cart_step_allowed("Next"))
+        self.assertTrue(cart_step_allowed("Continue"))
+        self.assertFalse(cart_step_allowed("Proceed to Step 2 of 3"))
+        self.assertFalse(cart_step_allowed("Finish Enrolling"))
         with self.assertRaises(RuntimeError):
             assert_click_allowed("Finish Enrolling")
         self.assertTrue(host_ok("https://one.sjsu.edu/psp/class"))

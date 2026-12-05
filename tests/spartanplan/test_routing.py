@@ -1,3 +1,7 @@
+import os
+
+os.environ["SPARTAN_SCHEDULE"] = "demo"
+
 import unittest
 
 from spartanplan.brain import new_session
@@ -170,6 +174,34 @@ class RoutingTests(unittest.TestCase):
         self.assertFalse(state["cart"]["enrolled"])
         self.assertNotIn(target["class_number"], state["cart"]["class_numbers"])
         self.assertIn("repair_schedule", state["routes"])
+
+    def test_an_already_full_section_stays_on_the_approved_list(self):
+        state = new_session("full")
+        drive(
+            state,
+            {
+                "type": "start",
+                "documents": load_sample_documents(),
+                "preferences": self._demo_preferences(),
+                "mode": "mock",
+            },
+        )
+        chosen = state["schedules"][0]
+        drive(state, {"type": "select", "schedule_id": chosen["id"]})
+        target = state["confirmation"]["classes"][0]
+        target["status"] = "closed"
+        target["seats_open"] = 0
+        for meeting in chosen["meetings"]:
+            if str(meeting["class_number"]) == str(target["class_number"]):
+                meeting["status"] = "closed"
+                meeting["seats_open"] = 0
+        close_section(target["class_number"])
+        drive(state, {"type": "approve", "confirmed": True, "class_numbers": state["confirmation"]["class_numbers"]})
+
+        self.assertEqual(state["phase"], "monitoring")
+        self.assertIsNotNone(state["cart"])
+        self.assertNotIn("repair_schedule", state["routes"])
+        self.assertIn(str(target["class_number"]), state["confirmation"]["class_numbers"])
 
     def test_follow_up_replacement_uses_the_planner_without_rereading_documents(self):
         state = new_session("swap")

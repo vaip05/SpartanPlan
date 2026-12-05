@@ -1,9 +1,11 @@
-"""Demo SJSU catalog and Spring 2027 class schedule.
+"""SJSU course descriptions plus the published class schedule.
 
-Course numbers and titles follow the public Computer Science curriculum.
-Times, rooms, seats, and instructors are fictional demo data.
+Descriptions and prerequisites stay in this file. Class numbers, meeting times,
+rooms, instructors, and the published open-seat count are loaded from
+https://www.sjsu.edu/classes/schedules/ unless SPARTAN_SCHEDULE=demo.
 """
 
+import os
 import re
 import threading
 
@@ -278,14 +280,33 @@ def close_section(class_number: str) -> None:
         _OVERRIDES[class_number] = {"status": "closed", "seats_open": 0}
 
 
-def _decorate(raw: dict) -> dict:
-    course = COURSES[raw["course_id"]]
+def _blank_course(raw: dict) -> dict:
+    return {
+        "title": raw.get("title") or raw["course_id"],
+        "description": raw.get("notes") or "",
+        "prerequisites": [],
+        "prerequisite_text": "See the SJSU catalog.",
+        "corequisite_text": "Required laboratory section" if raw.get("role") == "lab" else "None",
+        "level": "Graduate" if raw.get("career") == "GRAD" else "Undergraduate",
+        "category": "elective",
+        "ge_category": raw.get("satisfies") or None,
+        "restrictions": raw.get("notes") or "See the published class schedule.",
+        "typical_terms": [],
+        "requires_lab": False,
+        "units": raw.get("units") if raw.get("units") is not None else 3,
+    }
+
+
+def _decorate(raw: dict, *, requires_lab: bool | None = None) -> dict:
+    course = COURSES.get(raw["course_id"]) or _blank_course(raw)
     row = dict(raw)
+    row["extra_meetings"] = [dict(item) for item in raw.get("extra_meetings") or []]
     with _LOCK:
         row.update(_OVERRIDES.get(row["class_number"], {}))
-    if row["units"] is None:
-        row["units"] = 0 if row["component"] == "LAB" else course["units"]
-    row["title"] = course["title"]
+    if row.get("units") is None:
+        row["units"] = 0 if row.get("component") == "LAB" or row.get("role") == "lab" else course["units"]
+    if raw["course_id"] in COURSES:
+        row["title"] = course["title"]
     row["description"] = course["description"]
     row["prerequisites"] = list(course["prerequisites"])
     row["prerequisite_text"] = course["prerequisite_text"]
@@ -296,31 +317,50 @@ def _decorate(raw: dict) -> dict:
     row["major_category"] = course["category"]
     row["restrictions"] = course["restrictions"]
     row["typical_terms"] = list(course["typical_terms"])
-    row["requires_lab"] = course["requires_lab"]
-    row["source"] = SOURCE
+    if requires_lab is None:
+        requires_lab = bool(course.get("requires_lab"))
+    row["requires_lab"] = requires_lab
+    row["source"] = raw.get("source") or SOURCE
     row["confidence"] = 0.99 if row["status"] == "open" else 0.9
     return row
 
 
+def use_demo_schedule() -> bool:
+    return os.getenv("SPARTAN_SCHEDULE", "live").strip().lower() == "demo"
+
+
+def _raw_for_term(term: str) -> list[dict]:
+    if use_demo_schedule():
+        return [row for row in SECTIONS if row["term"] == term]
+    from spartanplan.schedule_feed import load_sections
+
+    return load_sections(term) or []
+
+
+def _decorate_rows(raws: list[dict]) -> list[dict]:
+    has_lab = {row["course_id"] for row in raws if row.get("role") == "lab" or row.get("component") == "LAB"}
+    return [_decorate(raw, requires_lab=raw["course_id"] in has_lab) for raw in raws]
+
+
 def sections_for(term: str, course_ids: list[str] | None = None) -> list[dict]:
     wanted = set(course_ids) if course_ids is not None else None
-    rows = []
-    for raw in SECTIONS:
-        if raw["term"] != term:
-            continue
+    raws = []
+    for raw in _raw_for_term(term):
         if wanted is not None and raw["course_id"] not in wanted:
             continue
-        rows.append(_decorate(raw))
-    return rows
+        raws.append(raw)
+    return _decorate_rows(raws)
 
 
 def section_by_number(class_number: str, term: str | None = None) -> dict | None:
-    for raw in SECTIONS:
-        if raw["class_number"] != class_number:
+    terms = [term] if term else sorted({row["term"] for row in SECTIONS})
+    for candidate in terms:
+        raws = _raw_for_term(candidate)
+        if not any(raw["class_number"] == str(class_number) for raw in raws):
             continue
-        if term and raw["term"] != term:
-            continue
-        return _decorate(raw)
+        for row in _decorate_rows(raws):
+            if row["class_number"] == str(class_number):
+                return row
     return None
 
 
@@ -348,11 +388,23 @@ def search_courses(course_ids: list[str], term: str) -> list[dict]:
                     "missing_from_catalog": True,
                     "confidence": 0.2,
                     "source": SOURCE,
-                    "note": f"{course_id} is not in the demo catalog, so it was not guessed into a schedule.",
+                    "note": f"{course_id} is not in the CS course list, so it was not guessed into a schedule.",
                 }
             )
             continue
-        course["related_components"] = related_components(course_id, term)
-        course["offered_in_term"] = any(row["course_id"] == course_id for row in sections_for(term, [course_id]))
+        sections = sections_for(term, [course_id])
+        course["related_components"] = [
+            {
+                "class_number": row["class_number"],
+                "section": row["section"],
+                "component": row["component"],
+                "assoc": row["assoc"],
+                "status": row["status"],
+            }
+            for row in sections
+        ]
+        course["offered_in_term"] = bool(sections)
+        if sections and not use_demo_schedule():
+            course["source"] = sections[0]["source"]
         found.append(course)
     return found

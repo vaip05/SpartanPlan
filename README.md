@@ -59,16 +59,15 @@ python -m spartanplan.demo
 
 **Mock mode** uses the demo catalog and a simulated shopping cart. It does not contact MySJSU / one.SJSU. Course numbers and titles follow the public SJSU Computer Science curriculum. Times, rooms, seats, and instructors are demo data. Use this for local testing without touching a real student account.
 
-**Browser mode** runs only after the student approves a class list. Headed Chromium (`headless=False`) opens the MySJSU portal. The student enters credentials and completes Duo MFA manually. SpartanPlan never asks for, types, transmits, or stores passwords or authentication cookies. It never enrolls, drops, or swaps classes, and never clicks Finish Enrolling. Replacement sections still require a fresh approval.
+**Browser mode** runs only after the student approves a class list. Headed Google Chrome (`channel="chrome"`, `headless=False`) opens the MySJSU portal. The student enters credentials and completes Duo MFA manually. SpartanPlan never asks for, types, transmits, or stores passwords or authentication cookies. It never enrolls, drops, or swaps classes, and never clicks Finish Enrolling. Replacement sections still require a fresh approval.
 
 Live Add-to-Cart clicks stay **disabled by default** (`SPARTAN_LIVE_CART=false`). Until university authorization verifies real MySJSU navigation, browser mode opens the portal after login and returns a guided summary listing each approved class as skipped rather than inventing unverified page selectors. Set `SPARTAN_LIVE_CART=true` only after those selectors are verified.
 
 ```bash
 pip install -r requirements.txt
-playwright install chromium
 ```
 
-Then choose **Browser cart** in the form. Browser sessions are ephemeral (no on-disk login profile).
+Google Chrome must already be installed. Playwright launches that app instead of its own Chromium build. Then choose **Browser cart** in the form. Browser sessions are ephemeral (no on-disk login profile), so this is a new Chrome window, not a tab in a Chrome you already have open.
 
 ### Cart execution flow
 

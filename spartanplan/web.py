@@ -122,6 +122,7 @@ class Handler(BaseHTTPRequestHandler):
                         "session_id": session_id,
                         "confirmed": bool(body.get("confirmed")),
                         "class_numbers": body.get("class_numbers") or [],
+                        "mode": body.get("mode"),
                     }
                 )
             elif parsed.path == "/api/message":

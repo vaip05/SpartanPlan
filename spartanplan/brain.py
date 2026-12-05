@@ -524,10 +524,11 @@ def _after_plan(state: dict, payload: dict) -> list[dict]:
         _say(state, "CoordinatorAgent", "I stopped relaxing preferences. Change a constraint and plan again. Nothing was added to a cart.", "warn")
         return []
     state["raw_schedules"] = schedules
+    how = " with Google OR-Tools" if payload.get("solver") == "ortools" else ""
     _say(
         state,
         "SchedulePlannerAgent",
-        f"SchedulePlannerAgent generated {len(schedules)} valid schedules.",
+        f"SchedulePlannerAgent generated {len(schedules)} valid schedules{how}.",
         "done",
         payload.get("confidence"),
     )
@@ -554,13 +555,34 @@ def _after_rank(state: dict, payload: dict) -> list[dict]:
     )
     if state.get("relaxations"):
         _say(state, "CoordinatorAgent", "Preferences relaxed, one at a time: " + "; ".join(state["relaxations"]) + ".", "warn")
+    explanation = _explain_top(state)
+    if explanation:
+        state["schedules"][0]["explanation"] = explanation
+        _say(state, "ScheduleRankingAgent", explanation, "done")
     state["phase"] = "review"
     _say(state, "CoordinatorAgent", "Pick a schedule. I will show every class again before anything goes in the cart.")
     return []
 
 
+def _known_full(meeting: dict) -> bool:
+    """True when the student already approved a section that had no open seats."""
+    if meeting.get("status") == "closed":
+        return True
+    seats = meeting.get("seats_open")
+    return seats is not None and int(seats or 0) == 0 and meeting.get("status") != "open"
+
+
 def _after_verify(state: dict, payload: dict) -> list[dict]:
-    problems = list(payload.get("closed") or []) + list(payload.get("missing") or [])
+    acknowledged = {
+        str(row.get("class_number"))
+        for row in (state.get("confirmation") or {}).get("classes") or []
+        if _known_full(row)
+    }
+    missing = list(payload.get("missing") or [])
+    newly_closed = [
+        row for row in (payload.get("closed") or []) if str(row.get("class_number")) not in acknowledged
+    ]
+    problems = newly_closed + missing
     if problems:
         problem = problems[0]
         course_id = problem.get("course_id") or "that class"
@@ -581,7 +603,20 @@ def _after_verify(state: dict, payload: dict) -> list[dict]:
             return [_call(state, "repair_schedule")]
         state["phase"] = "blocked"
         return []
-    _say(state, "CurrentClassSearchAgent", "CurrentClassSearchAgent confirmed the approved sections are still open.", "done", payload.get("confidence"))
+    noted = [row for row in (payload.get("closed") or []) if str(row.get("class_number")) in acknowledged]
+    if noted:
+        names = ", ".join(
+            f"{row.get('course_id') or 'class'} {row.get('class_number')}" for row in noted
+        )
+        _say(
+            state,
+            "CurrentClassSearchAgent",
+            f"CurrentClassSearchAgent kept {names} on the approved list even though those sections have 0 open seats.",
+            "warn",
+            payload.get("confidence"),
+        )
+    else:
+        _say(state, "CurrentClassSearchAgent", "CurrentClassSearchAgent confirmed the approved sections are still open.", "done", payload.get("confidence"))
     state["phase"] = "carting"
     _say(
         state,
@@ -702,6 +737,9 @@ def _approve(state: dict, event: dict) -> list[dict]:
         state["explicit_approval"] = None
         _say(state, "CoordinatorAgent", "The approval list does not match the classes on screen. I stopped.", "error")
         return []
+    mode = event.get("mode")
+    if mode in {"mock", "browser"}:
+        state["mode"] = mode
     state["explicit_approval"] = {
         "confirmed": True,
         "class_numbers": expected,
@@ -718,7 +756,7 @@ def _user(state: dict, text: str) -> list[dict]:
     state.setdefault("chat", []).append({"role": "student", "text": question})
     if not question:
         return _reply(state, "Ask what you still need, why a course was rejected, whether a class filled, or for a replacement.")
-    intent = interpret(question)
+    intent = _interpret(state, question)
     kind = intent["intent"]
     if kind == "remaining":
         return _reply(state, _remaining_answer(state))
@@ -750,21 +788,60 @@ def _user(state: dict, text: str) -> list[dict]:
     )
 
 
+def _interpret(state: dict, question: str) -> dict:
+    from spartanplan.llm import interpret_message
+
+    guessed = interpret_message(question)
+    if not guessed:
+        return interpret(question)
+    patch = guessed.get("preferences") or {}
+    if patch.get("earliest") or patch.get("friday_off") is True:
+        prefs = dict(state.get("preferences") or {})
+        if patch.get("earliest"):
+            prefs["earliest"] = str(patch["earliest"])
+        if patch.get("friday_off") is True:
+            prefs["friday_off"] = True
+            prefs["preferred_days"] = [day for day in (prefs.get("preferred_days") or []) if day != "Fri"]
+        state["preferences"] = prefs
+    return {"intent": guessed["intent"], "course": guessed.get("course")}
+
+
+def _explain_top(state: dict) -> str | None:
+    from spartanplan.llm import explain_schedule
+
+    schedules = state.get("schedules") or []
+    if not schedules:
+        return None
+    return explain_schedule(schedules[0], state.get("preferences") or {})
+
+
 def _schedule_answer(state: dict) -> str:
     schedules = state.get("schedules") or []
     if not schedules:
         return "I don't have a schedule in this chat yet. Reply plan demo and I'll build the options."
     blocks = []
     for schedule in schedules:
-        lines = [
-            f"Rank {schedule.get('rank')}: {schedule.get('title')} — {schedule.get('units')} units, {schedule.get('campus_day_count')} campus days, earliest {schedule.get('earliest') or 'unscheduled'}."
+        summary = (
+            f"**Rank {schedule.get('rank')}: {schedule.get('title')}**\n\n"
+            f"{schedule.get('units')} units · {schedule.get('campus_day_count')} campus days · "
+            f"earliest {schedule.get('earliest') or 'unscheduled'}"
+        )
+        rows = [
+            [
+                meeting.get("course_id"),
+                meeting.get("component"),
+                meeting.get("section"),
+                meeting.get("class_number"),
+                _when(meeting),
+                meeting.get("instructor"),
+            ]
+            for meeting in schedule.get("meetings") or []
         ]
-        for meeting in schedule.get("meetings") or []:
-            lines.append(
-                f"{meeting['course_id']} {meeting.get('component')} {meeting.get('section')}, class {meeting['class_number']}, {_when(meeting)}, {meeting.get('instructor')}."
-            )
-        blocks.append(" ".join(lines))
-    return "\n".join(blocks)
+        table = _markdown_table(["Course", "Type", "Section", "Class", "When", "Instructor"], rows)
+        explanation = schedule.get("explanation")
+        extra = f"\n\n{explanation}" if explanation else ""
+        blocks.append(f"{summary}\n\n{table}{extra}")
+    return "\n\n".join(blocks)
 
 
 def _friday(state: dict) -> list[dict]:
@@ -854,6 +931,8 @@ def _confirmation(schedule: dict) -> dict:
                 "location": meeting.get("location"),
                 "mode": meeting.get("mode"),
                 "units": meeting.get("units"),
+                "status": meeting.get("status"),
+                "seats_open": meeting.get("seats_open"),
             }
         )
     return {
@@ -875,6 +954,17 @@ def _describe_confirmation(state: dict) -> None:
         )
     lines.append("Approve this list to add them to the shopping cart. Finish Enrolling will not be clicked.")
     _say(state, "CoordinatorAgent", " ".join(lines), "warn")
+
+
+def _markdown_cell(value) -> str:
+    return " ".join(str(value or "—").split()).replace("|", "/")
+
+
+def _markdown_table(headers: list[str], rows: list[list]) -> str:
+    head = "| " + " | ".join(_markdown_cell(cell) for cell in headers) + " |"
+    rule = "| " + " | ".join("---" for _ in headers) + " |"
+    body = ["| " + " | ".join(_markdown_cell(cell) for cell in row) + " |" for row in rows]
+    return "\n".join([head, rule, *body])
 
 
 def _when(row: dict) -> str:

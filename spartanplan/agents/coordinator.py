@@ -168,6 +168,7 @@ async def handle_job(ctx: Context, job: dict) -> None:
                 "type": "approve",
                 "confirmed": bool(job.get("confirmed")),
                 "class_numbers": job.get("class_numbers") or [],
+                "mode": job.get("mode"),
             }
         elif kind == "message":
             event = {"type": "user", "text": job.get("text") or ""}

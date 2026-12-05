@@ -57,6 +57,22 @@ def button_allowed(label: str) -> bool:
     return has_add and has_cart
 
 
+# Steps from the published MySJSU "Add a Class" guide that put a section in the
+# shopping cart. Finish Enrolling and Proceed to Step 2 are never included.
+_CART_STEPS = {"add classes", "add a class", "add class", "continue", "enter", "next", "ok", "okay", "enroll"}
+
+
+def cart_step_allowed(label: str) -> bool:
+    text = " ".join((label or "").lower().split())
+    if not text:
+        return False
+    if "finish enrolling" in text or "proceed to step" in text or "proceed" in text:
+        return False
+    if any(bad in text for bad in ("drop", "swap", "delete", "payment", "submit enrollment", "confirm enrollment")):
+        return False
+    return text in _CART_STEPS
+
+
 def assert_click_allowed(label: str) -> None:
     if not button_allowed(label):
         raise RuntimeError(f"Refusing to click {label!r}.")
@@ -212,12 +228,12 @@ def _click_label(page, label: str) -> None:
 
 
 def _launch_ephemeral_browser():
-    """Headed Chromium with an in-memory context. No cookie/profile persistence."""
+    """Headed Google Chrome with an in-memory context. No cookie/profile persistence."""
     global _PLAYWRIGHT, _BROWSER, _CONTEXT
     from playwright.sync_api import sync_playwright
 
     playwright = sync_playwright().start()
-    browser = playwright.chromium.launch(headless=False)
+    browser = playwright.chromium.launch(channel="chrome", headless=False)
     context = browser.new_context(viewport={"width": 1280, "height": 900})
     _PLAYWRIGHT = playwright
     _BROWSER = browser
@@ -289,30 +305,192 @@ def _guided_without_live_clicks(page, payload: dict, meetings: list[dict]) -> di
     )
     result["confidence"] = 1
     result["source"] = (
-        "Authenticated MySJSU browser session opened in headed Chromium. "
+        "Authenticated MySJSU browser session opened in headed Google Chrome. "
         "No credentials or cookies were stored. Live Add-to-Cart automation is disabled."
     )
     result["live_automation"] = False
     return result
 
 
-def _live_add(page, payload: dict, meetings: list[dict]) -> dict:
-    """Provisional automation path. Requires SPARTAN_LIVE_CART=true."""
-    deadline = time.time() + AUTH_WAIT_SECONDS
-    ready = False
-    while time.time() < deadline:
+def _page_text(page) -> str:
+    chunks = []
+    for frame in page.frames:
         try:
-            body = page.inner_text("body")
+            chunks.append(frame.inner_text("body"))
         except Exception:
-            body = ""
-        if host_ok(page.url) and page_matches_cart(body) and not looks_like_auth_page(page.url, body):
-            ready = True
-            break
-        page.wait_for_timeout(1000)
-    if not ready:
+            continue
+    return "\n".join(chunks)
+
+
+def _password_visible(page) -> bool:
+    for frame in page.frames:
+        try:
+            if frame.locator("input[type='password']").count():
+                return True
+        except Exception:
+            continue
+    return False
+
+
+def _click_step(page, label: str) -> bool:
+    """Click one shopping-cart step. Never clicks Finish Enrolling."""
+    wanted = " ".join(label.lower().split())
+    if not cart_step_allowed(wanted):
+        raise RuntimeError(f"Refusing to click {label!r}.")
+    if looks_like_finish_page(_page_text(page)):
+        raise RuntimeError("Refusing to click on the final enrollment page. Finish Enrolling was not clicked.")
+    if wanted == "enter" and _password_visible(page):
+        raise RuntimeError("Refusing to press Enter while a password field is visible.")
+    for frame in page.frames:
+        try:
+            locator = frame.locator("a, button, input[type='button'], input[type='submit']")
+            count = min(locator.count(), 80)
+        except Exception:
+            continue
+        for index in range(count):
+            item = locator.nth(index)
+            try:
+                tag = item.evaluate("el => el.tagName")
+                text = item.get_attribute("value") if tag == "INPUT" else item.inner_text(timeout=400)
+            except Exception:
+                continue
+            if " ".join((text or "").lower().split()) != wanted:
+                continue
+            item.click()
+            return True
+    return False
+
+
+def _class_field_anywhere(page):
+    for frame in page.frames:
+        for selector in _PROVISIONAL_CLASS_FIELD_SELECTORS:
+            try:
+                field = frame.locator(selector)
+                if field.count():
+                    element = field.first
+                    if (element.get_attribute("type") or "").lower() == "password":
+                        continue
+                    return element
+            except Exception:
+                continue
+    return None
+
+
+def _term_matches(text: str, term: str) -> bool:
+    hay = (text or "").lower()
+    words = [word for word in term.lower().replace("-", " ").split() if word]
+    return bool(words) and all(word in hay for word in words)
+
+
+def _choose_add_classes(page) -> bool:
+    for frame in page.frames:
+        try:
+            selects = frame.locator("select")
+            count = min(selects.count(), 8)
+        except Exception:
+            continue
+        for index in range(count):
+            select = selects.nth(index)
+            try:
+                labels = select.locator("option").all_inner_texts()
+            except Exception:
+                continue
+            for label in labels:
+                if " ".join(label.lower().split()) in {"add classes", "add a class", "add class"}:
+                    select.select_option(label=label.strip())
+                    go = frame.locator("input[value='Go' i]")
+                    if go.count() and not looks_like_finish_page(_page_text(page)):
+                        go.first.click()
+                    return True
+        for name in ("Add Classes", "Add a Class", "Enroll"):
+            try:
+                link = frame.get_by_role("link", name=name, exact=True)
+                if link.count():
+                    _click_step(page, name)
+                    return True
+            except Exception:
+                continue
+    return False
+
+
+def _select_term(page, term: str) -> bool:
+    for frame in page.frames:
+        try:
+            radios = frame.locator("input[type='radio']")
+            count = min(radios.count(), 15)
+        except Exception:
+            continue
+        for index in range(count):
+            radio = radios.nth(index)
+            try:
+                row_text = radio.evaluate("el => ((el.closest('tr') || el.parentElement || el).innerText || '')")
+            except Exception:
+                continue
+            if not _term_matches(row_text, term):
+                continue
+            radio.check()
+            _click_step(page, "Continue")
+            page.wait_for_timeout(1200)
+            return True
+    return False
+
+
+def _open_add_classes(page, term: str) -> bool:
+    """Reach the class-number box. Stops before any enrollment submission."""
+    deadline = time.time() + 25
+    term_chosen = False
+    while time.time() < deadline:
+        if not host_ok(page.url):
+            return False
+        if _password_visible(page):
+            page.wait_for_timeout(500)
+            continue
+        if _class_field_anywhere(page) is not None:
+            if not term_chosen:
+                term_chosen = _select_term(page, term) or term_chosen
+            if _class_field_anywhere(page) is not None:
+                return True
+        if _choose_add_classes(page):
+            page.wait_for_timeout(1200)
+            continue
+        if not term_chosen:
+            term_chosen = _select_term(page, term)
+        page.wait_for_timeout(700)
+    return _class_field_anywhere(page) is not None
+
+
+def _place_one_class(page, class_number: str) -> str:
+    """Enter one class number and click Next so it sits in the shopping cart."""
+    if not host_ok(page.url):
+        return "The page left sjsu.edu before the class was added."
+    field = _class_field_anywhere(page)
+    if field is None:
+        return "The class number field was not on the page."
+    field.fill("")
+    field.fill(class_number)
+    if not _click_step(page, "Enter"):
+        return "The Enter button for the class number was not found."
+    page.wait_for_timeout(1500)
+    if looks_like_finish_page(_page_text(page)):
+        return "Stopped on the final enrollment page. Finish Enrolling was not clicked."
+    if not _click_step(page, "Next"):
+        return "The class review page had no Next button, so it was not placed in the cart."
+    page.wait_for_timeout(1500)
+    body = _page_text(page)
+    if looks_like_finish_page(body):
+        return "Stopped on the final enrollment page. Finish Enrolling was not clicked."
+    if class_number in body:
+        return ""
+    return f"Class {class_number} did not appear in the shopping cart."
+
+
+def _live_add(page, payload: dict, meetings: list[dict]) -> dict:
+    """Add approved class numbers to the shopping cart. Never clicks Finish Enrolling."""
+    term = payload.get("semester") or payload.get("term") or "Spring 2027"
+    if not _open_add_classes(page, term):
         return _stopped(
-            "Stopped. Open the enrollment shopping cart for the approved term yourself. "
-            "Live automation will not invent navigation clicks beyond the provisional cart page.",
+            "Signed in, but the Add Classes page did not appear. The browser is still open. "
+            "Finish Enrolling was not clicked.",
             [],
             payload,
         )
@@ -322,79 +500,54 @@ def _live_add(page, payload: dict, meetings: list[dict]) -> dict:
     skipped = []
     for meeting in meetings:
         class_number = str(meeting["class_number"])
-        if not host_ok(page.url):
-            return _stopped("Stopped because the page left sjsu.edu before the class was added.", added, payload, failed=failed, skipped=skipped)
-        try:
-            body = page.inner_text("body")
-        except Exception:
-            body = ""
-        decision = decide_action(body, _button_labels(page), class_number, [str(row["class_number"]) for row in added])
-        if decision["action"] == "stop":
-            return _stopped(decision["reason"], added, payload, failed=failed, skipped=skipped)
-        if decision["action"] == "skip":
-            skipped.append(outcome_row(class_number, "skipped", decision["reason"], meeting))
+        if any(str(row["class_number"]) == class_number for row in added):
+            skipped.append(outcome_row(class_number, "skipped", f"{class_number} is already in the cart.", meeting))
             continue
-        field = _class_field(page)
-        if field is None:
-            failed.append(outcome_row(class_number, "failed", "Could not find a class number field with provisional selectors.", meeting))
-            return _stopped(
-                f"Could not find the class number field for {class_number}. Stopped.",
-                added,
-                payload,
-                failed=failed,
-                skipped=skipped,
-            )
-        field.fill("")
-        field.fill(class_number)
         try:
-            _click_label(page, decision["button"])
+            problem = _place_one_class(page, class_number)
         except Exception as exc:
-            log.warning("Cart click stopped: %s", exc)
-            failed.append(outcome_row(class_number, "failed", str(exc), meeting))
-            return _stopped(str(exc), added, payload, failed=failed, skipped=skipped)
-        page.wait_for_timeout(1500)
-        body = page.inner_text("body")
-        if looks_like_finish_page(body):
-            return _stopped(
-                "Stopped on the final enrollment confirmation. Finish Enrolling was not clicked.",
-                added,
-                payload,
-                failed=failed,
-                skipped=skipped,
-            )
-        if class_number not in body:
-            failed.append(outcome_row(class_number, "failed", f"Class {class_number} did not appear in the cart.", meeting))
-            return _stopped(f"Class {class_number} did not appear in the cart. Stopped.", added, payload, failed=failed, skipped=skipped)
+            log.warning("Cart add stopped: %s", exc)
+            problem = str(exc)
+        if problem:
+            failed.append(outcome_row(class_number, "failed", problem, meeting))
+            if "Finish Enrolling" in problem or "left sjsu.edu" in problem:
+                break
+            continue
         added.append(meeting)
 
     successful = [outcome_row(row["class_number"], "successful", "Added to the shopping cart.", row) for row in added]
     summary = finalize_summary(successful, failed, skipped)
+    status = "in_shopping_cart" if added and not failed else ("partial_cart" if added else "not_changed")
+    message = (
+        summarize_message(summary, "browser-live")
+        + f" Classes were placed in the {term} shopping cart. Finish Enrolling was not clicked."
+    )
     result = _base_result(
         payload,
-        ok=bool(added) and not failed,
-        status="in_shopping_cart" if added and not failed else ("partial_cart" if added else "not_changed"),
-        message=summarize_message(summary, "browser-live"),
+        ok=True,
+        status=status,
+        message=message,
         classes=added,
         summary=summary,
     )
     result["source"] = (
-        "Provisional live MySJSU cart automation. Browser left open for review. "
-        "Credentials and cookies were not persisted by SpartanPlan."
+        "MySJSU Add Classes. Approved class numbers were entered into the shopping cart. "
+        "Finish Enrolling was not clicked. Credentials and cookies were not stored."
     )
     result["live_automation"] = True
     return result
 
 
 def add_to_cart(payload: dict, meetings: list[dict]) -> dict:
-    """Open MySJSU in headed Chromium after student approval. Leaves the browser open."""
+    """Open MySJSU in headed Google Chrome after student approval. Leaves the browser open."""
     live = bool(payload.get("live_automation") and LIVE_CART_ENABLED)
     payload = {**payload, "meetings": meetings, "live_automation": live}
     try:
         page = _launch_ephemeral_browser()
     except Exception as exc:
         return _stopped(
-            f"Browser mode needs Playwright ({exc}). Nothing was clicked. Install it with "
-            "'pip install playwright' and 'playwright install chromium', or use mock mode.",
+            f"Browser mode needs Playwright and installed Google Chrome ({exc}). Nothing was clicked. "
+            "Install Playwright with 'pip install playwright', or use mock mode.",
             [],
             payload,
         )

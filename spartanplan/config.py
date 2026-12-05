@@ -40,7 +40,7 @@ CART_SEED = os.getenv("SPARTAN_CART_SEED", "spartanplan-cart-dev")
 MONITOR_SEED = os.getenv("SPARTAN_MONITOR_SEED", "spartanplan-monitor-dev")
 
 CATALOG_SOURCE = (
-    "SpartanPlan demo catalog for Spring 2027. Course numbers and titles follow the "
-    "public SJSU Computer Science curriculum. Meeting times, seats, rooms, and "
-    "instructors are demo data, not a live one.SJSU feed."
+    "SpartanPlan Computer Science course list. Descriptions and prerequisites are "
+    "kept locally. Class numbers, times, rooms, instructors, and open seats come "
+    "from the published SJSU class schedule when SPARTAN_SCHEDULE=live."
 )

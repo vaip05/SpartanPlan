@@ -18,7 +18,7 @@ def search_sections(payload: dict) -> dict:
         "sections": rows,
         "count": len(rows),
         "confidence": 0.99 if rows else 0.4,
-        "source": "SpartanPlan demo class schedule",
+        "source": rows[0]["source"] if rows else "SJSU class schedule",
     }
 
 
@@ -69,7 +69,10 @@ def monitor(payload: dict) -> dict:
                 }
             )
             continue
-        if live["status"] != "open":
+        already_full = meeting.get("status") == "closed" or (
+            meeting.get("seats_open") is not None and int(meeting.get("seats_open") or 0) == 0 and meeting.get("status") != "open"
+        )
+        if live["status"] != "open" and not already_full:
             changes.append(
                 {
                     "class_number": live["class_number"],

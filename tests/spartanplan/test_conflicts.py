@@ -1,3 +1,7 @@
+import os
+
+os.environ["SPARTAN_SCHEDULE"] = "demo"
+
 import unittest
 
 from spartanplan.catalog import reset_overrides, sections_for

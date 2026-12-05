@@ -66,6 +66,13 @@ def place_cart(payload: dict) -> dict:
                 f"Class {meeting['class_number']} no longer matches {meeting['course_id']} section {meeting['section']}. Stopped.",
                 request,
             )
+        known_full = meeting.get("status") == "closed" or (
+            meeting.get("seats_open") is not None
+            and int(meeting.get("seats_open") or 0) == 0
+            and meeting.get("status") != "open"
+        )
+        if live.get("status") != "open" and not known_full:
+            return _refuse(f"Class {meeting['class_number']} is {live.get('status')}. Stopped.", request)
         refreshed.append(live)
 
     unique = []
@@ -110,7 +117,9 @@ def _mock_add(request: dict, meetings: list[dict]) -> dict:
         classes.append(meeting)
 
     summary = finalize_summary(successful, failed, skipped)
-    ok = bool(successful) and not failed
+    # A finished cart attempt is a result, even when a section the student
+    # already knew was full could not be added. Hard stops use _refuse.
+    ok = True
     status = "in_shopping_cart" if successful and not failed else ("partial_cart" if successful else "not_changed")
     message = summarize_message(summary, "mock")
     return {

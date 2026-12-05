@@ -113,13 +113,59 @@ function renderRoster(session) {
   }).join("");
 }
 
+function renderInline(text) {
+  return escapeHtml(text).replace(/\*\*(.+?)\*\*/g, "<strong>$1</strong>");
+}
+
+function markdownTable(lines) {
+  const split = (line) =>
+    line
+      .trim()
+      .replace(/^\|/, "")
+      .replace(/\|$/, "")
+      .split("|")
+      .map((cell) => cell.trim());
+  const rows = lines.map(split);
+  const head = rows[0] || [];
+  const typeIndex = head.findIndex((cell) => cell.toLowerCase() === "type");
+  const body = rows.slice(1).filter((row) => !row.every((cell) => /^:?-+:?$/.test(cell)));
+  const th = head.map((cell) => `<th>${escapeHtml(cell)}</th>`).join("");
+  const tr = body
+    .map((row) => {
+      const online = /online/i.test(row.join(" "));
+      return `<tr class="${online ? "is-online" : ""}">${row
+        .map((cell, index) => {
+          if (index === typeIndex && cell) {
+            const kind = cell.toUpperCase();
+            return `<td><span class="pill ${kind === "LAB" ? "lab" : ""}">${escapeHtml(cell)}</span></td>`;
+          }
+          return `<td>${escapeHtml(cell)}</td>`;
+        })
+        .join("")}</tr>`;
+    })
+    .join("");
+  return `<div class="table-wrap"><table class="grid"><thead><tr>${th}</tr></thead><tbody>${tr}</tbody></table></div>`;
+}
+
+function renderMessage(text) {
+  return String(text ?? "")
+    .split(/\n{2,}/)
+    .map((part) => {
+      const lines = part.split("\n").filter((line) => line.trim());
+      if (lines.length >= 2 && lines.every((line) => line.trim().startsWith("|"))) return markdownTable(lines);
+      const rank = /^\*{0,2}Rank \d+:/.test(part.trim());
+      return `<p class="${rank ? "rank-line" : ""}">${renderInline(part)}</p>`;
+    })
+    .join("");
+}
+
 function renderTimeline(session) {
   const items = session?.timeline || [];
   $("timeline").innerHTML = items
     .map(
       (item) => `<li class="${escapeHtml(item.status || "")}">
         <div class="who">${escapeHtml(item.agent)}${item.confidence != null ? ` · ${Math.round(item.confidence * 100)}%` : ""}</div>
-        <div>${escapeHtml(item.text)}</div>
+        <div class="msg">${renderMessage(item.text)}</div>
       </li>`,
     )
     .join("") || `<li class="empty">The coordinator will log each specialist here.</li>`;
@@ -177,27 +223,53 @@ function renderSchedules(session) {
   const schedules = session?.schedules || [];
   $("schedules").innerHTML = schedules
     .map((schedule) => {
-      const meetings = (schedule.meetings || [])
-        .map(
-          (meeting) => `<div class="meeting">
-            <strong>${escapeHtml(meeting.course_id)} ${escapeHtml(meeting.component)} ${escapeHtml(meeting.section)}</strong>
-            Class ${escapeHtml(meeting.class_number)} · ${escapeHtml(when(meeting))}<br>
-            ${escapeHtml(meeting.instructor)} · ${escapeHtml(meeting.location)} · ${escapeHtml(meeting.mode)} · ${meeting.seats_open ?? "?"} seats
-          </div>`,
-        )
+      const rows = (schedule.meetings || [])
+        .map((meeting) => {
+          const kind = String(meeting.component || "").toUpperCase();
+          const online = meeting.mode === "online";
+          const full = meeting.status === "closed" || Number(meeting.seats_open) === 0;
+          return `<tr class="${full ? "is-full" : ""} ${online ? "is-online" : ""}">
+            <td><strong>${escapeHtml(meeting.course_id)}</strong></td>
+            <td><span class="pill ${kind === "LAB" ? "lab" : ""}">${escapeHtml(meeting.component)}</span></td>
+            <td>${escapeHtml(meeting.section)}</td>
+            <td class="num">${escapeHtml(meeting.class_number)}</td>
+            <td>${escapeHtml(when(meeting))}</td>
+            <td>${escapeHtml(meeting.instructor)}</td>
+            <td>${escapeHtml(meeting.location)}</td>
+            <td>${online ? `<span class="pill online">online</span>` : escapeHtml(meeting.mode)}</td>
+            <td class="num">${meeting.seats_open ?? "?"}</td>
+          </tr>`;
+        })
         .join("");
       const reasons = (schedule.reasons || []).map((reason) => `<li>${escapeHtml(reason)}</li>`).join("");
       const warnings = (schedule.warnings || []).map((warning) => `<li>${escapeHtml(warning)}</li>`).join("");
-      return `<article class="card">
+      return `<article class="card schedule-card">
         <header>
           <div>
             <div class="rank">Rank ${schedule.rank}</div>
             <h3>${escapeHtml(schedule.title)}</h3>
           </div>
-          <div>${schedule.units} units</div>
+          <div class="units">${schedule.units} units</div>
         </header>
-        <p>${schedule.campus_day_count} campus days · earliest ${escapeHtml(schedule.earliest || "unscheduled")} · score ${schedule.score}</p>
-        ${meetings}
+        <p class="meta">${schedule.campus_day_count} campus days · earliest ${escapeHtml(schedule.earliest || "unscheduled")} · score ${schedule.score}</p>
+        <div class="table-wrap">
+          <table class="grid">
+            <thead>
+              <tr>
+                <th>Course</th>
+                <th>Type</th>
+                <th>Section</th>
+                <th>Class</th>
+                <th>When</th>
+                <th>Instructor</th>
+                <th>Location</th>
+                <th>Mode</th>
+                <th>Open</th>
+              </tr>
+            </thead>
+            <tbody>${rows}</tbody>
+          </table>
+        </div>
         <ul class="reasons">${reasons}${warnings}</ul>
         <button type="button" data-select="${escapeHtml(schedule.id)}">Select this schedule</button>
       </article>`;
@@ -296,7 +368,10 @@ function openApproval(session) {
   const classes = session.confirmation?.classes || [];
   $("approve-list").innerHTML = classes
     .map(
-      (row) => `<li><strong>${escapeHtml(row.course_id)}</strong> section ${escapeHtml(row.section)} (${escapeHtml(row.component)}) · class ${escapeHtml(row.class_number)} · ${escapeHtml(when(row))} · ${escapeHtml(row.instructor)}</li>`,
+      (row) => {
+        const full = row.status === "closed" || Number(row.seats_open) === 0;
+        return `<li class="${full ? "is-full" : ""}"><strong>${escapeHtml(row.course_id)}</strong> section ${escapeHtml(row.section)} (${escapeHtml(row.component)}) · class ${escapeHtml(row.class_number)} · ${escapeHtml(when(row))} · ${escapeHtml(row.instructor)}${full ? " · 0 open seats" : ""}</li>`;
+      },
     )
     .join("");
   $("approve-check").checked = false;
@@ -394,7 +469,7 @@ $("approve-stop").addEventListener("click", async () => {
 $("approve-go").addEventListener("click", async () => {
   const numbers = state.session?.confirmation?.class_numbers || [];
   $("approve-dialog").close();
-  await post("/api/approve", { confirmed: true, class_numbers: numbers });
+  await post("/api/approve", { confirmed: true, class_numbers: numbers, mode: $("run-mode").value });
   showTab("cart");
 });
 
@@ -408,7 +483,7 @@ $("ask").addEventListener("submit", async (event) => {
 
 $("run-mode").addEventListener("change", () => {
   $("mode-note").textContent = $("run-mode").value === "browser"
-    ? "After you approve, headed Chromium opens MySJSU. Log in and complete Duo yourself. Passwords and cookies are never stored. Live Add-to-Cart clicks stay off unless SPARTAN_LIVE_CART=true. Finish Enrolling is never clicked."
+    ? "After you approve, headed Google Chrome opens MySJSU. Log in and complete Duo yourself. SpartanPlan then enters the approved class numbers into the shopping cart. Passwords and cookies are never stored. Finish Enrolling is never clicked."
     : "Mock mode never contacts MySJSU. The cart you see is simulated, and final enrollment is not submitted.";
 });
 

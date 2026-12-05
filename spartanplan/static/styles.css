@@ -150,10 +150,71 @@ fieldset {
 .flag { padding: 0.75rem 0.9rem; margin: 0.5rem 0; }
 .flag.warn { border-color: #e4c48a; background: var(--gold-soft); }
 .flag.ok { border-color: #9cbc9a; background: #f2f7f1; }
-.schedules { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 0.8rem; }
-.card { padding: 0.9rem; }
+.schedules { display: grid; grid-template-columns: 1fr; gap: 1rem; }
+.card { padding: 0.9rem 1rem 1rem; }
 .card header { display: flex; justify-content: space-between; gap: 0.5rem; align-items: baseline; }
 .rank { color: var(--gold); font-size: 0.8rem; letter-spacing: 0.08em; text-transform: uppercase; }
+.units { font-variant-numeric: tabular-nums; color: var(--navy); font-weight: 640; }
+.meta { color: var(--muted); }
+.table-wrap {
+  overflow-x: auto;
+  margin: 0.65rem 0 0.35rem;
+  border: 1px solid var(--line);
+  border-radius: 0.55rem;
+}
+table.grid {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.9rem;
+  background: white;
+}
+table.grid th {
+  text-align: left;
+  background: var(--navy);
+  color: #f7f1e6;
+  font-weight: 520;
+  font-size: 0.7rem;
+  letter-spacing: 0.07em;
+  text-transform: uppercase;
+  padding: 0.5rem 0.7rem;
+  white-space: nowrap;
+}
+table.grid td {
+  padding: 0.48rem 0.7rem;
+  border-bottom: 1px solid var(--line);
+  vertical-align: middle;
+  white-space: nowrap;
+}
+table.grid tbody tr:last-child td { border-bottom: 0; }
+table.grid tbody tr:nth-child(even) { background: #faf6ef; }
+table.grid tbody tr:hover { background: var(--gold-soft); }
+table.grid tbody tr.is-full td {
+  background: #fde8e8;
+  color: #9b1c1c;
+}
+table.grid tbody tr.is-full:hover td { background: #f8d0d0; }
+table.grid tr.is-online td { color: var(--navy-2); }
+#approve-list li.is-full { color: #9b1c1c; font-weight: 600; }
+table.grid .num { font-variant-numeric: tabular-nums; }
+.pill {
+  display: inline-block;
+  border-radius: 999px;
+  padding: 0.08rem 0.48rem;
+  background: var(--navy);
+  color: #f7f1e6;
+  font-size: 0.72rem;
+  letter-spacing: 0.04em;
+}
+.pill.lab { background: var(--gold); color: #1d1914; }
+.pill.online { background: #e7eef6; color: var(--navy-2); }
+.rank-line { font-weight: 640; color: var(--navy); }
+.timeline .msg p { margin: 0.15rem 0; }
+.timeline .table-wrap { margin: 0.4rem 0; }
+.timeline table.grid { font-size: 0.72rem; }
+.timeline table.grid th, .timeline table.grid td {
+  padding: 0.28rem 0.32rem;
+  white-space: normal;
+}
 .meeting { border-top: 1px solid var(--line); padding: 0.45rem 0; font-size: 0.92rem; }
 .meeting strong { display: block; }
 .reasons { padding-left: 1rem; color: var(--muted); }

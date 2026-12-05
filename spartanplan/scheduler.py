@@ -7,15 +7,29 @@ from spartanplan.preferences import to_minutes
 DAY_ORDER = ["Mon", "Tue", "Wed", "Thu", "Fri"]
 
 
+def is_lecture(meeting: dict) -> bool:
+    if meeting.get("role") == "lab" or meeting.get("component") == "LAB":
+        return False
+    return True
+
+
+def intervals(meeting: dict) -> list[tuple[list[str], str | None, str | None]]:
+    found = [(list(meeting.get("days") or []), meeting.get("start"), meeting.get("end"))]
+    for extra in meeting.get("extra_meetings") or []:
+        found.append((list(extra.get("days") or []), extra.get("start"), extra.get("end")))
+    return found
+
+
 def meetings_conflict(left: dict, right: dict) -> bool:
-    if not left.get("days") or not right.get("days"):
-        return False
-    if left.get("start") is None or right.get("start") is None:
-        return False
-    shared = set(left["days"]) & set(right["days"])
-    if not shared:
-        return False
-    return left["start"] < right["end"] and right["start"] < left["end"]
+    for left_days, left_start, left_end in intervals(left):
+        for right_days, right_start, right_end in intervals(right):
+            if not left_days or not right_days or left_start is None or right_start is None:
+                continue
+            if not (set(left_days) & set(right_days)):
+                continue
+            if left_start < right_end and right_start < left_end:
+                return True
+    return False
 
 
 def schedule_conflicts(meetings: list[dict]) -> list[str]:
@@ -38,25 +52,22 @@ def _skip_reason(section: dict, prefs: dict) -> str | None:
     if section.get("permission_required"):
         return f"{section['course_id']} section {section['section']} requires a permission number"
     status = section.get("status")
-    if status == "closed":
-        return f"{section['course_id']} section {section['section']} is closed"
     if status == "waitlist":
         return f"{section['course_id']} section {section['section']} is waitlisted"
-    if status != "open":
+    if status not in {"open", "closed"}:
         return f"{section['course_id']} section {section['section']} is {status}"
-    if prefs.get("friday_off") and "Fri" in (section.get("days") or []):
-        return f"{section['course_id']} section {section['section']} meets on Friday"
-    start = section.get("start")
-    end = section.get("end")
     earliest = to_minutes(prefs.get("earliest"))
     latest = to_minutes(prefs.get("latest"))
-    if start and earliest is not None and to_minutes(start) < earliest:
-        return f"{section['course_id']} section {section['section']} starts at {start}, before {prefs.get('earliest')}"
-    if end and latest is not None and to_minutes(end) > latest:
-        return f"{section['course_id']} section {section['section']} ends at {end}, after {prefs.get('latest')}"
     preferred_days = prefs.get("preferred_days") or []
-    if preferred_days and any(day not in preferred_days for day in section.get("days") or []):
-        return f"{section['course_id']} section {section['section']} meets outside the preferred days"
+    for days, start, end in intervals(section):
+        if prefs.get("friday_off") and "Fri" in days:
+            return f"{section['course_id']} section {section['section']} meets on Friday"
+        if start and earliest is not None and to_minutes(start) < earliest:
+            return f"{section['course_id']} section {section['section']} starts at {start}, before {prefs.get('earliest')}"
+        if end and latest is not None and to_minutes(end) > latest:
+            return f"{section['course_id']} section {section['section']} ends at {end}, after {prefs.get('latest')}"
+        if preferred_days and any(day not in preferred_days for day in days):
+            return f"{section['course_id']} section {section['section']} meets outside the preferred days"
     mode = prefs.get("instruction_mode") or "any"
     if mode == "online" and section.get("mode") != "online":
         return f"{section['course_id']} section {section['section']} is not online"
@@ -70,16 +81,17 @@ def _campus_days(meetings: list[dict]) -> list[str]:
     for meeting in meetings:
         if meeting.get("mode") != "in_person":
             continue
-        for day in meeting.get("days") or []:
-            if day not in found:
-                found.append(day)
+        for days, _start, _end in intervals(meeting):
+            for day in days:
+                if day not in found:
+                    found.append(day)
     return [day for day in DAY_ORDER if day in found]
 
 
 def _units_allowed(prefs: dict) -> set[float]:
     target = int(prefs["units"])
     if prefs.get("unit_flex"):
-        low = max(6, target - 3)
+        low = max(3, target - 12)
         high = min(UNIT_CAP, target + 3)
         return set(range(low, high + 1))
     return {target}
@@ -109,12 +121,25 @@ def _bundles(course: dict, sections: list[dict], prefs: dict, skips: list[str]) 
             skips.append(reason)
         else:
             allowed.append(section)
-    lectures = [section for section in allowed if section["component"] == "LEC"]
-    labs = [section for section in allowed if section["component"] == "LAB"]
-    if course.get("requires_lab"):
+    lectures = [section for section in allowed if is_lecture(section)]
+    labs = [section for section in allowed if not is_lecture(section)]
+    term_has_lab = any(not is_lecture(section) for section in mine)
+    if term_has_lab:
         pairs = []
+        linked = any(lab.get("assoc") for lab in labs)
         for lecture in lectures:
-            matches = [lab for lab in labs if lab.get("assoc") and lab.get("assoc") == lecture.get("assoc")]
+            if linked:
+                matches = [lab for lab in labs if lab.get("assoc") and lab.get("assoc") == lecture.get("assoc")]
+            else:
+                lecture_instructor = (lecture.get("instructor") or "").strip().lower()
+                same = [
+                    lab
+                    for lab in labs
+                    if lecture_instructor
+                    and lecture_instructor != "staff"
+                    and (lab.get("instructor") or "").strip().lower() == lecture_instructor
+                ]
+                matches = same or labs
             if not matches:
                 skips.append(
                     f"{course['course_id']} section {lecture['section']} was left out because its lab is missing or not allowed"
@@ -134,37 +159,43 @@ def _materialize(meetings: list[dict], prefs: dict) -> dict | None:
     cap = prefs.get("max_campus_days")
     if isinstance(cap, int) and len(campus) > cap:
         return None
-    lectures = [meeting["course_id"] for meeting in meetings if meeting["component"] == "LEC"]
+    lectures = [meeting["course_id"] for meeting in meetings if is_lecture(meeting)]
     if len(lectures) != len(set(lectures)):
         return None
     units = sum(meeting.get("units") or 0 for meeting in meetings)
     if units > UNIT_CAP or units not in _units_allowed(prefs):
         return None
-    starts = [meeting["start"] for meeting in meetings if meeting.get("start")]
+    starts = [start for meeting in meetings for _days, start, _end in intervals(meeting) if start]
     seats = [meeting.get("seats_open") or 0 for meeting in meetings]
     ordered = [
         dict(meeting)
         for meeting in sorted(
             meetings,
-            key=lambda meeting: (course_sort_key(meeting["course_id"]), 0 if meeting["component"] == "LEC" else 1, meeting["section"]),
+            key=lambda meeting: (course_sort_key(meeting["course_id"]), 0 if is_lecture(meeting) else 1, meeting["section"]),
         )
     ]
     return {
         "meetings": ordered,
         "class_numbers": [meeting["class_number"] for meeting in ordered],
-        "courses": [meeting["course_id"] for meeting in ordered if meeting["component"] == "LEC"],
+        "courses": [meeting["course_id"] for meeting in ordered if is_lecture(meeting)],
         "units": units,
         "campus_days": campus,
         "campus_day_count": len(campus),
-        "friday_off": all("Fri" not in (meeting.get("days") or []) for meeting in ordered),
+        "friday_off": all("Fri" not in days for meeting in ordered for days, _start, _end in intervals(meeting)),
         "online_count": sum(1 for meeting in ordered if meeting.get("mode") == "online"),
         "earliest": min(starts) if starts else None,
         "total_open_seats": sum(seats),
         "min_open_seats": min(seats) if seats else 0,
         "warnings": [
-            f"{meeting['course_id']} section {meeting['section']} has {meeting['seats_open']} seats left"
+            (
+                f"{meeting['course_id']} section {meeting['section']} is full (0 open seats)."
+                if meeting.get("status") == "closed" or (meeting.get("seats_open") or 0) == 0
+                else f"{meeting['course_id']} section {meeting['section']} has {meeting['seats_open']} seats left"
+            )
             for meeting in ordered
-            if meeting.get("status") == "open" and (meeting.get("seats_open") or 0) < 8
+            if meeting.get("status") == "closed"
+            or (meeting.get("seats_open") or 0) == 0
+            or (meeting.get("status") == "open" and (meeting.get("seats_open") or 0) < 8)
         ],
     }
 
@@ -263,21 +294,32 @@ def plan_schedules(payload: dict) -> dict:
             "confidence": 0.9,
         }
     skips: list[str] = []
-    found: list[dict] = []
-    for combo in _subsets(courses, prefs):
-        groups = []
-        blocked = False
-        for course in sorted(combo, key=lambda item: course_sort_key(item["course_id"])):
-            bundles = _bundles(course, sections, prefs, skips)
-            if not bundles:
-                blocked = True
+    grouped = [
+        (course, _bundles(course, sections, prefs, skips))
+        for course in sorted(courses, key=lambda item: course_sort_key(item["course_id"]))
+    ]
+    try:
+        from spartanplan.optimize import solve_bundles
+
+        found = solve_bundles(grouped, prefs)
+        solver = "ortools"
+    except ImportError:
+        found = []
+        solver = "search"
+        for combo in _subsets(courses, prefs):
+            groups = []
+            blocked = False
+            for course in combo:
+                bundles = next(bundles for item, bundles in grouped if item["course_id"] == course["course_id"])
+                if not bundles:
+                    blocked = True
+                    break
+                groups.append(bundles)
+            if blocked:
+                continue
+            _assign(groups, [], found, prefs)
+            if found:
                 break
-            groups.append(bundles)
-        if blocked:
-            continue
-        _assign(groups, [], found, prefs)
-        if found:
-            break
     found = _spread(found)
     blockers = []
     if not found:
@@ -288,8 +330,8 @@ def plan_schedules(payload: dict) -> dict:
                 f"No combination of the eligible courses fits {prefs.get('units')} units under the current time, day, and mode limits."
             )
     lab_note = None
-    if any(course.get("requires_lab") for course in courses) and found:
-        lab_note = "SchedulePlannerAgent paired every CS 151 lecture with its lab."
+    if found and any(not is_lecture(meeting) for schedule in found for meeting in schedule["meetings"]):
+        lab_note = "SchedulePlannerAgent paired lectures with their published lab sections."
     notes = [note for note in (_skip_summary(skips), lab_note) if note]
     return {
         "ok": True,
@@ -298,18 +340,19 @@ def plan_schedules(payload: dict) -> dict:
         "skip_summary": notes[0] if notes else "",
         "notes": notes,
         "confidence": 0.9 if found else 0.86,
-        "source": "Demo schedule sections checked for conflicts, components, career, and session",
+        "solver": solver,
+        "source": "Google OR-Tools CP-SAT over the local SJSU schedule" if solver == "ortools" else "Class sections checked for conflicts, components, career, and session",
     }
 
 
 def _score(schedule: dict, prefs: dict) -> tuple[float, list[str]]:
     reasons = ["Uses only courses whose prerequisites are already satisfied."]
     score = 50.0
-    core = sum(1 for meeting in schedule["meetings"] if meeting.get("category") in {"major_core", "writing", "major_support"} and meeting["component"] == "LEC")
+    core = sum(1 for meeting in schedule["meetings"] if meeting.get("category") in {"major_core", "writing", "major_support"} and is_lecture(meeting))
     priority = prefs.get("priority") or "graduation"
     if priority == "graduation":
         score += core * 8
-        score += sum(4 for meeting in schedule["meetings"] if meeting.get("mode") == "in_person" and meeting["component"] == "LEC")
+        score += sum(4 for meeting in schedule["meetings"] if meeting.get("mode") == "in_person" and is_lecture(meeting))
         reasons.append("Leans toward the major requirements you can take now.")
     elif priority == "easier":
         score += (6 - schedule["campus_day_count"]) * 12
@@ -412,7 +455,7 @@ def validate_meetings(meetings: list[dict], prefs: dict) -> list[str]:
     if not meetings:
         return ["The schedule has no classes."]
     errors.extend(schedule_conflicts(meetings))
-    course_ids = [meeting["course_id"] for meeting in meetings if meeting["component"] == "LEC"]
+    course_ids = [meeting["course_id"] for meeting in meetings if is_lecture(meeting)]
     if len(course_ids) != len(set(course_ids)):
         errors.append("The schedule repeats a course.")
     units = sum(meeting.get("units") or 0 for meeting in meetings)
@@ -430,10 +473,10 @@ def validate_meetings(meetings: list[dict], prefs: dict) -> list[str]:
         reason = _skip_reason(meeting, prefs)
         if reason:
             errors.append(reason)
-        if meeting["component"] == "LAB":
-            labs_by_course.setdefault(meeting["course_id"], []).append(meeting)
-        else:
+        if is_lecture(meeting):
             lectures_by_course.setdefault(meeting["course_id"], []).append(meeting)
+        else:
+            labs_by_course.setdefault(meeting["course_id"], []).append(meeting)
     for course_id, lectures in lectures_by_course.items():
         if any(lecture.get("requires_lab") for lecture in lectures):
             labs = labs_by_course.get(course_id) or []
@@ -455,8 +498,10 @@ def repair_schedule(payload: dict) -> dict:
     fresh = sections_for(term, [course_id])
     course = {
         "course_id": course_id,
-        "units": next((meeting.get("units") for meeting in meetings if meeting["course_id"] == course_id and meeting["component"] == "LEC"), 3),
-        "requires_lab": any(meeting.get("requires_lab") or meeting["component"] == "LAB" for meeting in meetings if meeting["course_id"] == course_id),
+        "units": next((meeting.get("units") for meeting in meetings if meeting["course_id"] == course_id and is_lecture(meeting)), 3),
+        "requires_lab": any(
+            not is_lecture(meeting) for meeting in meetings if meeting["course_id"] == course_id
+        ),
     }
     skips: list[str] = []
     bundles = _bundles(course, fresh, prefs, skips)
@@ -488,5 +533,5 @@ def repair_schedule(payload: dict) -> dict:
         "replaced_course": course_id,
         "confidence": 0.84,
         "notes": [f"Replaced {course_id} and kept the other classes."],
-        "source": "Fresh demo schedule snapshot",
+        "source": "Fresh class schedule snapshot",
     }
