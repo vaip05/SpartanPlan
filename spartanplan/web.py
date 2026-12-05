@@ -14,6 +14,7 @@ from spartanplan.config import WEB_HOST, WEB_PORT
 from spartanplan.documents import load_sample_documents
 from spartanplan.memory import get as load_session
 from spartanplan.memory import list_sessions, save
+from spartanplan.rmp import lookup as lookup_ratings
 
 log = logging.getLogger("spartanplan.web")
 STATIC = Path(__file__).resolve().parent / "static"
@@ -30,7 +31,7 @@ def _queued_state(documents: list[dict], preferences: dict, mode: str) -> dict:
         {
             "id": 1,
             "agent": "CoordinatorAgent",
-            "text": "CoordinatorAgent queued your plan.",
+            "text": "Queued.",
             "status": "working",
             "confidence": None,
             "sources": [],
@@ -108,6 +109,17 @@ class Handler(BaseHTTPRequestHandler):
                     return
                 state = _queued_state(documents, preferences, mode)
                 self._json({"ok": True, "session": public_state(state)})
+                return
+            if parsed.path == "/api/rmp":
+                raw = body.get("names") or []
+                if isinstance(raw, str):
+                    raw = [raw]
+                names = []
+                for name in raw[:40]:
+                    text = " ".join(str(name or "").split())[:80]
+                    if text and text not in names:
+                        names.append(text)
+                self._json({"ok": True, "ratings": lookup_ratings(names)})
                 return
             session_id = body.get("session_id") or ""
             if not session_id or load_session(session_id) is None:

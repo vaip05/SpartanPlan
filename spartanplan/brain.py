@@ -10,7 +10,7 @@ from uuid import uuid4
 
 from spartanplan.config import LIVE_CART_ENABLED
 from spartanplan.intents import interpret
-from spartanplan.preferences import next_relaxation, normalize_preferences, preference_summary
+from spartanplan.preferences import next_relaxation, normalize_preferences
 
 AGENT_FOR = {
     "document_read": "DocumentReaderAgent",
@@ -169,7 +169,7 @@ def reduce(state: dict, event: dict) -> list[dict]:
     state["updated_at"] = _now()
     if state.get("pending_task") and event.get("type") in {"user", "select", "approve", "monitor_request"}:
         state.setdefault("inbox", []).append(event)
-        _say(state, "CoordinatorAgent", "Still working on the current step. I kept your request.", "working")
+        _say(state, "CoordinatorAgent", "Still working. Request saved.", "working")
         return []
 
     actions = _apply(state, event)
@@ -196,11 +196,11 @@ def _apply(state: dict, event: dict) -> list[dict]:
     if kind == "approve":
         return _approve(state, event)
     if kind == "monitor_request":
-        _say(state, "CoordinatorAgent", event.get("reason") or "CoordinatorAgent asked MonitoringAgent to recheck your classes.")
+        _say(state, "CoordinatorAgent", event.get("reason") or "Rechecking your classes.")
         return [_call(state, "monitor")]
     if kind == "user":
         return _user(state, event.get("text") or "")
-    _say(state, "CoordinatorAgent", "I didn't understand that update.", "warn")
+    _say(state, "CoordinatorAgent", "Didn't get that.", "warn")
     return []
 
 
@@ -212,7 +212,7 @@ def _start(state: dict, event: dict) -> list[dict]:
     state["mode"] = mode if mode in {"mock", "browser"} else "mock"
     if not documents:
         state["phase"] = "intake"
-        _say(state, "CoordinatorAgent", "Upload a degree audit, transcript, transfer report, or roadmap to start.")
+        _say(state, "CoordinatorAgent", "Upload an audit, transcript, transfer report, or roadmap.")
         return []
     try:
         prefs = normalize_preferences(raw_prefs)
@@ -230,23 +230,16 @@ def _start(state: dict, event: dict) -> list[dict]:
     state["explicit_approval"] = None
     state["selected_schedule_id"] = None
     state["confirmation"] = None
-    _say(state, "CoordinatorAgent", f"CoordinatorAgent is planning {preference_summary(prefs)}.")
+    _say(state, "CoordinatorAgent", f"Planning {prefs['term']}, {prefs['units']} units.")
     if state["mode"] == "browser":
         _say(
             state,
             "CoordinatorAgent",
-            "Browser mode opens MySJSU / one.SJSU only after you approve a schedule. "
-            "You enter credentials and Duo MFA yourself. Passwords and cookies are never stored. "
-            "Finish Enrolling is never clicked. "
-            + (
-                "Live Add-to-Cart clicks are enabled (SPARTAN_LIVE_CART=true)."
-                if LIVE_CART_ENABLED
-                else "Live Add-to-Cart clicks stay disabled until SPARTAN_LIVE_CART=true after university authorization."
-            ),
+            "MySJSU opens after you approve. You log in. Finish Enrolling is never clicked.",
             "warn",
         )
     state["phase"] = "reading"
-    _say(state, "DocumentReaderAgent", f"DocumentReaderAgent is reading {len(documents)} document{'s' if len(documents) != 1 else ''}.", "working")
+    _say(state, "DocumentReaderAgent", f"Reading {len(documents)} file{'s' if len(documents) != 1 else ''}.", "working")
     return [_call(state, "document_read")]
 
 
@@ -292,7 +285,7 @@ def _failed(state: dict, task: str, error: str) -> list[dict]:
         state["phase"] = "blocked"
         state["error"] = error
         _say(state, agent, error, "error")
-        _say(state, "CoordinatorAgent", "Upload a clearer text export of the transcript or degree audit. I did not guess.", "warn")
+        _say(state, "CoordinatorAgent", "Upload a clearer transcript or audit.", "warn")
         return []
     if task == "degree_audit":
         state["phase"] = "blocked"
@@ -304,16 +297,16 @@ def _failed(state: dict, task: str, error: str) -> list[dict]:
         state["phase"] = "confirm" if state.get("confirmation") else "blocked"
         state["error"] = error
         _say(state, agent, error, "error")
-        _say(state, "CoordinatorAgent", "The shopping cart was not changed, and nothing was enrolled.", "warn")
+        _say(state, "CoordinatorAgent", "Cart unchanged. Nothing enrolled.", "warn")
         return []
     tries = state["retries"].get(task, 0) + 1
     state["retries"][task] = tries
     if tries <= 2:
-        _say(state, agent, f"{agent} failed ({error}). Retrying.", "warn")
+        _say(state, agent, f"Failed ({error}). Retrying.", "warn")
         return [_call(state, task)]
     state["phase"] = "blocked"
     state["error"] = error
-    _say(state, agent, f"{agent} failed again: {error}", "error")
+    _say(state, agent, f"Failed again: {error}", "error")
     return []
 
 
@@ -325,12 +318,12 @@ def _timeout(state: dict) -> list[dict]:
     tries = state["retries"].get(task, 0) + 1
     state["retries"][task] = tries
     if tries <= 2:
-        _say(state, agent, f"{agent} took too long. Retrying.", "warn")
+        _say(state, agent, "Timed out. Retrying.", "warn")
         return [_call(state, task)]
     state["pending_task"] = None
     state["phase"] = "blocked"
     state["error"] = f"{agent} timed out."
-    _say(state, agent, f"{agent} timed out again. Nothing was added to your cart.", "error")
+    _say(state, agent, "Timed out. Cart unchanged.", "error")
     return []
 
 
@@ -340,12 +333,12 @@ def _after_documents(state: dict, facts: dict) -> list[dict]:
     state["major"] = facts.get("major")
     sources = facts.get("sources") or []
     for item in facts.get("unreadable") or []:
-        _say(state, "DocumentReaderAgent", f"DocumentReaderAgent could not read {item['name']}. {item['reason']}", "warn", 0.2, [item["name"]])
+        _say(state, "DocumentReaderAgent", f"Couldn't read {item['name']}. {item['reason']}", "warn", 0.2, [item["name"]])
     if not facts.get("ok"):
         state["phase"] = "blocked"
         state["error"] = facts.get("error")
-        _say(state, "DocumentReaderAgent", facts.get("error") or "Those files were unreadable.", "error", facts.get("confidence"), sources)
-        _say(state, "CoordinatorAgent", "Upload a clearer version. I stopped before auditing so I wouldn't guess.", "warn")
+        _say(state, "DocumentReaderAgent", facts.get("error") or "Unreadable files.", "error", facts.get("confidence"), sources)
+        _say(state, "CoordinatorAgent", "Upload a clearer file. Stopped before the audit.", "warn")
         return []
     count = facts.get("cs_completed_count") or 0
     noun = "course" if count == 1 else "courses"
@@ -359,21 +352,21 @@ def _after_documents(state: dict, facts: dict) -> list[dict]:
     )
     if facts.get("ap_credits"):
         names = ", ".join(row["course_id"] for row in facts["ap_credits"])
-        _say(state, "DocumentReaderAgent", f"DocumentReaderAgent applied AP credit for {names}.", "done", facts.get("confidence"), sources)
+        _say(state, "DocumentReaderAgent", f"AP credit: {names}.", "done", facts.get("confidence"), sources)
     if facts.get("in_progress"):
         names = ", ".join(row["course_id"] for row in facts["in_progress"])
-        _say(state, "DocumentReaderAgent", f"DocumentReaderAgent found {names} in progress and did not count it as completed.", "done", 0.9, sources)
+        _say(state, "DocumentReaderAgent", f"In progress, not counted: {names}.", "done", 0.9, sources)
     for item in facts.get("unclear") or []:
         _say(
             state,
             "DocumentReaderAgent",
-            f"DocumentReaderAgent flagged unclear information and did not apply it: {item.get('detail')}",
+            f"Unclear, not applied: {item.get('detail')}",
             "warn",
             0.4,
             [item.get("source")] if item.get("source") else sources,
         )
     state["phase"] = "auditing"
-    _say(state, "DegreeAuditAgent", "DegreeAuditAgent is mapping completed coursework to the CS requirements.", "working")
+    _say(state, "DegreeAuditAgent", "Auditing requirements.", "working")
     return [_call(state, "degree_audit")]
 
 
@@ -385,7 +378,7 @@ def _after_audit(state: dict, audit: dict) -> list[dict]:
     _say(
         state,
         "DegreeAuditAgent",
-        f"DegreeAuditAgent found {len(audit.get('satisfied') or [])} satisfied requirements and {len(remaining)} still open.",
+        f"{len(audit.get('satisfied') or [])} done, {len(remaining)} open.",
         "done",
         audit.get("confidence"),
         [audit.get("source")] if audit.get("source") else [],
@@ -394,7 +387,7 @@ def _after_audit(state: dict, audit: dict) -> list[dict]:
         _say(
             state,
             "DegreeAuditAgent",
-            f"DegreeAuditAgent flagged {item['name']} as ambiguous and left it out of the schedule. {item['detail']}",
+            f"Ambiguous, left out: {item['name']}. {item['detail']}",
             "warn",
             item.get("confidence"),
             [item.get("source")] if item.get("source") else [],
@@ -402,23 +395,23 @@ def _after_audit(state: dict, audit: dict) -> list[dict]:
     for item in audit.get("disagreements") or []:
         _say(state, "DegreeAuditAgent", item["detail"], "warn", item.get("confidence"), [item.get("source")] if item.get("source") else [])
     if audit.get("ge_unknown"):
-        _say(state, "DegreeAuditAgent", "General education areas were not on the documents, so I did not guess them.", "warn", 0.4)
+        _say(state, "DegreeAuditAgent", "GE wasn't on the documents.", "warn", 0.4)
     elif audit.get("ge_remaining"):
-        _say(state, "DegreeAuditAgent", f"GE still open: {', '.join(audit['ge_remaining'])}.", "done", 0.8)
+        _say(state, "DegreeAuditAgent", f"GE open: {', '.join(audit['ge_remaining'])}.", "done", 0.8)
     if audit.get("unmapped_count"):
         _say(
             state,
             "DegreeAuditAgent",
-            f"DegreeAuditAgent left {audit['unmapped_count']} completed courses as other coursework because they are not on the CS core list.",
+            f"{audit['unmapped_count']} courses aren't on the CS core.",
             "done",
             0.85,
         )
     if not remaining:
         state["phase"] = "blocked"
-        _say(state, "CoordinatorAgent", "No concrete requirements are left to schedule.", "warn")
+        _say(state, "CoordinatorAgent", "Nothing left to schedule.", "warn")
         return []
     state["phase"] = "catalog"
-    _say(state, "CatalogSearchAgent", "CatalogSearchAgent is looking up the remaining requirements.", "working")
+    _say(state, "CatalogSearchAgent", "Searching the catalog.", "working")
     return [_call(state, "catalog_search")]
 
 
@@ -435,14 +428,14 @@ def _after_catalog(state: dict, payload: dict) -> list[dict]:
     )
     missing = [course.get("course_id") for course in payload.get("courses") or [] if course.get("missing_from_catalog")]
     for course_id in missing:
-        _say(state, "CatalogSearchAgent", f"CatalogSearchAgent has no entry for {course_id}, so it was flagged instead of guessed.", "warn", 0.3)
+        _say(state, "CatalogSearchAgent", f"No catalog entry for {course_id}.", "warn", 0.3)
     if count == 0:
         state["phase"] = "blocked"
-        _say(state, "CoordinatorAgent", "There is nothing in the catalog I can schedule from these requirements.", "warn")
+        _say(state, "CoordinatorAgent", "Nothing in the catalog to schedule.", "warn")
         return []
     state["phase"] = "sections"
     term = (state.get("preferences") or {}).get("term")
-    _say(state, "CurrentClassSearchAgent", f"CurrentClassSearchAgent is searching {term} sections.", "working")
+    _say(state, "CurrentClassSearchAgent", f"Searching {term}.", "working")
     return [_call(state, "search_sections")]
 
 
@@ -451,13 +444,13 @@ def _after_sections(state: dict, payload: dict) -> list[dict]:
     _say(
         state,
         "CurrentClassSearchAgent",
-        f"CurrentClassSearchAgent found {payload.get('count', 0)} sections for {payload.get('term')}.",
+        f"{payload.get('count', 0)} sections for {payload.get('term')}.",
         "done",
         payload.get("confidence"),
         [payload.get("source")] if payload.get("source") else [],
     )
     state["phase"] = "prerequisites"
-    _say(state, "PrerequisiteCheckerAgent", "PrerequisiteCheckerAgent is checking eligibility for every candidate.", "working")
+    _say(state, "PrerequisiteCheckerAgent", "Checking prerequisites.", "working")
     return [_call(state, "check_prereqs")]
 
 
@@ -469,7 +462,7 @@ def _after_prereqs(state: dict, payload: dict) -> list[dict]:
         _say(
             state,
             "PrerequisiteCheckerAgent",
-            f"PrerequisiteCheckerAgent cleared {_english(cleared)}.",
+            f"Cleared {_english(cleared)}.",
             "done",
             payload.get("confidence"),
             [payload.get("source")] if payload.get("source") else [],
@@ -484,15 +477,15 @@ def _after_prereqs(state: dict, payload: dict) -> list[dict]:
         _say(
             state,
             "CoordinatorAgent",
-            f"The roadmap listed {_english(blocked_stretch)} as stretch courses. They stay out because the prerequisites are missing.",
+            f"Stretch courses left out: {_english(blocked_stretch)}. Prerequisites missing.",
             "warn",
         )
     if not cleared:
         state["phase"] = "blocked"
-        _say(state, "CoordinatorAgent", "No remaining course is eligible this term, so I did not build a schedule.", "warn")
+        _say(state, "CoordinatorAgent", "Nothing eligible this term.", "warn")
         return []
     state["phase"] = "planning"
-    _say(state, "SchedulePlannerAgent", "SchedulePlannerAgent is building conflict-free schedules.", "working")
+    _say(state, "SchedulePlannerAgent", "Building schedules.", "working")
     return [_call(state, "plan_schedules")]
 
 
@@ -513,7 +506,7 @@ def _after_plan(state: dict, payload: dict) -> list[dict]:
             _say(
                 state,
                 "CoordinatorAgent",
-                f"SchedulePlannerAgent found no valid schedule. {blocker} CoordinatorAgent is relaxing one preference: {description}.",
+                f"No schedule fit. {blocker} Relaxing: {description}.",
                 "warn",
             )
             state["phase"] = "planning"
@@ -521,19 +514,19 @@ def _after_plan(state: dict, payload: dict) -> list[dict]:
         state["phase"] = "blocked"
         detail = " ".join(payload.get("blockers") or []) or "No valid schedule exists under these constraints."
         _say(state, "SchedulePlannerAgent", detail, "error", payload.get("confidence"))
-        _say(state, "CoordinatorAgent", "I stopped relaxing preferences. Change a constraint and plan again. Nothing was added to a cart.", "warn")
+        _say(state, "CoordinatorAgent", "Stopped. Change a constraint and plan again.", "warn")
         return []
     state["raw_schedules"] = schedules
     how = " with Google OR-Tools" if payload.get("solver") == "ortools" else ""
     _say(
         state,
         "SchedulePlannerAgent",
-        f"SchedulePlannerAgent generated {len(schedules)} valid schedules{how}.",
+        f"{len(schedules)} schedules{how}.",
         "done",
         payload.get("confidence"),
     )
     state["phase"] = "ranking"
-    _say(state, "ScheduleRankingAgent", "ScheduleRankingAgent is ranking those schedules against your preferences.", "working")
+    _say(state, "ScheduleRankingAgent", "Ranking schedules.", "working")
     return [_call(state, "rank_schedules")]
 
 
@@ -542,25 +535,25 @@ def _after_rank(state: dict, payload: dict) -> list[dict]:
     count = len(state["schedules"])
     if not count:
         state["phase"] = "blocked"
-        _say(state, "ScheduleRankingAgent", "There were no schedules to rank.", "error")
+        _say(state, "ScheduleRankingAgent", "Nothing to rank.", "error")
         return []
     first = state["schedules"][0]
     _say(
         state,
         "ScheduleRankingAgent",
-        f"ScheduleRankingAgent ranked {count} schedules. The first one is \"{first.get('title')}\".",
+        f"ScheduleRankingAgent ranked {count} schedules.",
         "done",
         payload.get("confidence"),
         [payload.get("source")] if payload.get("source") else [],
     )
     if state.get("relaxations"):
-        _say(state, "CoordinatorAgent", "Preferences relaxed, one at a time: " + "; ".join(state["relaxations"]) + ".", "warn")
+        _say(state, "CoordinatorAgent", "Relaxed: " + "; ".join(state["relaxations"]) + ".", "warn")
     explanation = _explain_top(state)
     if explanation:
         state["schedules"][0]["explanation"] = explanation
         _say(state, "ScheduleRankingAgent", explanation, "done")
     state["phase"] = "review"
-    _say(state, "CoordinatorAgent", "Pick a schedule. I will show every class again before anything goes in the cart.")
+    _say(state, "CoordinatorAgent", "Pick a schedule. You'll confirm before anything hits the cart.")
     return []
 
 
@@ -594,12 +587,12 @@ def _after_verify(state: dict, payload: dict) -> list[dict]:
         _say(
             state,
             "CurrentClassSearchAgent",
-            f"CurrentClassSearchAgent found {course_id} section {section} is {status}. Nothing was added.",
+            f"{course_id} {section} is {status}. Nothing added.",
             "warn",
             payload.get("confidence"),
         )
         if problem.get("course_id"):
-            _say(state, "CoordinatorAgent", f"CoordinatorAgent asked SchedulePlannerAgent to replace {problem['course_id']} before using the cart.")
+            _say(state, "CoordinatorAgent", f"Finding a replacement for {problem['course_id']}.")
             return [_call(state, "repair_schedule")]
         state["phase"] = "blocked"
         return []
@@ -611,17 +604,17 @@ def _after_verify(state: dict, payload: dict) -> list[dict]:
         _say(
             state,
             "CurrentClassSearchAgent",
-            f"CurrentClassSearchAgent kept {names} on the approved list even though those sections have 0 open seats.",
+            f"Kept {names} with 0 seats.",
             "warn",
             payload.get("confidence"),
         )
     else:
-        _say(state, "CurrentClassSearchAgent", "CurrentClassSearchAgent confirmed the approved sections are still open.", "done", payload.get("confidence"))
+        _say(state, "CurrentClassSearchAgent", "Approved sections still open.", "done", payload.get("confidence"))
     state["phase"] = "carting"
     _say(
         state,
         "EnrollmentCartAgent",
-        "EnrollmentCartAgent (shopping-cart execution) received the approved semester and class numbers.",
+        "Adding approved classes.",
         "working",
     )
     return [_call(state, "place_cart")]
@@ -631,7 +624,7 @@ def _after_repair(state: dict, payload: dict) -> list[dict]:
     schedules = payload.get("schedules") or []
     if not schedules:
         state["explicit_approval"] = None
-        _say(state, "SchedulePlannerAgent", payload.get("error") or "No replacement fit the rest of the schedule.", "warn", payload.get("confidence"))
+        _say(state, "SchedulePlannerAgent", payload.get("error") or "No replacement fit.", "warn", payload.get("confidence"))
         return []
     schedule = schedules[0]
     others = [item for item in state.get("schedules") or [] if item.get("id") != schedule["id"]]
@@ -644,7 +637,7 @@ def _after_repair(state: dict, payload: dict) -> list[dict]:
     _say(
         state,
         "SchedulePlannerAgent",
-        f"SchedulePlannerAgent found a replacement for {course_id}. Approve the updated class list. Nothing has been added.",
+        f"Replacement for {course_id}. Approve the new list.",
         "done",
         payload.get("confidence"),
     )
@@ -655,22 +648,14 @@ def _after_repair(state: dict, payload: dict) -> list[dict]:
 def _after_cart(state: dict, payload: dict) -> list[dict]:
     if payload.get("enrolled") or payload.get("finish_enrolling_clicked"):
         state["phase"] = "blocked"
-        state["error"] = "The cart agent reported enrollment activity. SpartanPlan will not continue."
+        state["error"] = "Enrollment was reported. Stopped."
         _say(state, "CoordinatorAgent", state["error"], "error")
         return []
     state["cart"] = payload
     state["explicit_approval"] = None
     state["phase"] = "monitoring"
     state["error"] = None
-    summary = payload.get("summary") or {}
-    detail = payload.get("message") or "Cart execution finished."
-    if summary:
-        detail = (
-            f"{detail} "
-            f"Successful: {summary.get('successful_count', 0)}; "
-            f"failed: {summary.get('failed_count', 0)}; "
-            f"skipped: {summary.get('skipped_count', 0)}."
-        )
+    detail = payload.get("message") or "Cart updated."
     _say(
         state,
         "EnrollmentCartAgent",
@@ -679,15 +664,8 @@ def _after_cart(state: dict, payload: dict) -> list[dict]:
         payload.get("confidence"),
         [payload.get("source")] if payload.get("source") else [],
     )
-    _say(
-        state,
-        "EnrollmentCartAgent",
-        "Finish Enrolling was not clicked. Review the cart and complete enrollment yourself. "
-        "Any replacement course still needs a fresh approval.",
-        "warn",
-        1,
-    )
-    _say(state, "MonitoringAgent", "MonitoringAgent is watching the selected sections.", "working")
+    _say(state, "EnrollmentCartAgent", "Finish Enrolling was not clicked.", "warn", 1)
+    _say(state, "MonitoringAgent", "Watching sections.", "working")
     return [_call(state, "monitor")]
 
 
@@ -701,24 +679,22 @@ def _after_monitor(state: dict, payload: dict) -> list[dict]:
         _say(
             state,
             "CoordinatorAgent",
-            f"CoordinatorAgent asked SchedulePlannerAgent for a replacement for {changes[0]['course_id']}. The cart stays as it is until you approve.",
+            f"Replacement for {changes[0]['course_id']}. Cart stays until you approve.",
         )
         return [_call(state, "repair_schedule")]
-    if not changes:
-        _say(state, "CoordinatorAgent", "You can ask what you still need, why a course was rejected, or for a replacement.")
     return []
 
 
 def _select(state: dict, schedule_id: str | None) -> list[dict]:
     match = next((schedule for schedule in state.get("schedules") or [] if schedule.get("id") == schedule_id), None)
     if match is None:
-        _say(state, "CoordinatorAgent", "I don't have that schedule. Choose one of the ranked options.", "warn")
+        _say(state, "CoordinatorAgent", "Unknown schedule.", "warn")
         return []
     state["selected_schedule_id"] = match["id"]
     state["confirmation"] = _confirmation(match)
     state["explicit_approval"] = None
     state["phase"] = "confirm"
-    _say(state, "CoordinatorAgent", f"You selected \"{match.get('title')}\". Review every class below. Nothing is added yet.")
+    _say(state, "CoordinatorAgent", f"Selected \"{match.get('title')}\". Nothing added yet.")
     _describe_confirmation(state)
     return []
 
@@ -726,16 +702,16 @@ def _select(state: dict, schedule_id: str | None) -> list[dict]:
 def _approve(state: dict, event: dict) -> list[dict]:
     if not event.get("confirmed"):
         state["explicit_approval"] = None
-        _say(state, "CoordinatorAgent", "Approval was not confirmed. The cart was not changed.", "warn")
+        _say(state, "CoordinatorAgent", "Not approved. Cart unchanged.", "warn")
         return []
     if state.get("phase") != "confirm" or not state.get("confirmation"):
-        _say(state, "CoordinatorAgent", "Select a schedule before approving. Nothing was added.", "warn")
+        _say(state, "CoordinatorAgent", "Select a schedule first.", "warn")
         return []
     expected = [str(number) for number in state["confirmation"].get("class_numbers") or []]
     provided = [str(number) for number in event.get("class_numbers") or []]
     if not expected or sorted(provided) != sorted(expected):
         state["explicit_approval"] = None
-        _say(state, "CoordinatorAgent", "The approval list does not match the classes on screen. I stopped.", "error")
+        _say(state, "CoordinatorAgent", "That list doesn't match. Stopped.", "error")
         return []
     mode = event.get("mode")
     if mode in {"mock", "browser"}:
@@ -746,16 +722,18 @@ def _approve(state: dict, event: dict) -> list[dict]:
         "schedule_id": state.get("selected_schedule_id"),
     }
     state["phase"] = "carting"
-    _say(state, "CoordinatorAgent", "Approval received. CurrentClassSearchAgent will recheck every class before the cart is touched.")
-    _say(state, "CurrentClassSearchAgent", "CurrentClassSearchAgent is verifying the approved class numbers.", "working")
+    _say(state, "CoordinatorAgent", "Approved. Rechecking classes first.")
+    _say(state, "CurrentClassSearchAgent", "Rechecking class numbers.", "working")
     return [_call(state, "verify_sections")]
 
 
 def _user(state: dict, text: str) -> list[dict]:
     question = " ".join((text or "").split())
     state.setdefault("chat", []).append({"role": "student", "text": question})
+    if question:
+        _say(state, "You", question, "user")
     if not question:
-        return _reply(state, "Ask what you still need, why a course was rejected, whether a class filled, or for a replacement.")
+        return _reply(state, "Ask what's left, why a course was dropped, or for a swap.")
     intent = _interpret(state, question)
     kind = intent["intent"]
     if kind == "remaining":
@@ -770,22 +748,19 @@ def _user(state: dict, text: str) -> list[dict]:
         return _replace(state, intent.get("course"))
     if kind == "monitor":
         if not (state.get("cart") or state.get("confirmation")):
-            return _reply(state, "There are no selected classes to check yet.")
-        _say(state, "CoordinatorAgent", "CoordinatorAgent asked MonitoringAgent whether any selected class changed.")
+            return _reply(state, "No classes selected yet.")
+        _say(state, "CoordinatorAgent", "Rechecking your classes.")
         return [_call(state, "monitor")]
     if kind == "approve":
         if state.get("phase") != "confirm" or not state.get("confirmation"):
-            return _reply(state, "There is no class list waiting for approval.")
+            return _reply(state, "Nothing to approve.")
         return _approve(state, {"confirmed": True, "class_numbers": state["confirmation"]["class_numbers"]})
     if kind == "cancel":
         state["explicit_approval"] = None
         if state.get("phase") == "confirm":
             state["phase"] = "review"
-        return _reply(state, "Okay. I didn't add or enroll anything.")
-    return _reply(
-        state,
-        "I can tell you what you still need, why a course was rejected, whether a selected class filled, find a replacement, or show the Friday-off schedule.",
-    )
+        return _reply(state, "Okay. Nothing added.")
+    return _reply(state, "Ask what's left, why a course was dropped, if a class filled, or for a swap.")
 
 
 def _interpret(state: dict, question: str) -> dict:
@@ -818,7 +793,7 @@ def _explain_top(state: dict) -> str | None:
 def _schedule_answer(state: dict) -> str:
     schedules = state.get("schedules") or []
     if not schedules:
-        return "I don't have a schedule in this chat yet. Reply plan demo and I'll build the options."
+        return "No schedule yet. Run the demo or upload files."
     blocks = []
     for schedule in schedules:
         summary = (
@@ -834,10 +809,11 @@ def _schedule_answer(state: dict) -> str:
                 meeting.get("class_number"),
                 _when(meeting),
                 meeting.get("instructor"),
+                meeting.get("instructor"),
             ]
             for meeting in schedule.get("meetings") or []
         ]
-        table = _markdown_table(["Course", "Type", "Section", "Class", "When", "Instructor"], rows)
+        table = _markdown_table(["Course", "Type", "Section", "Class", "When", "Instructor", "RMP"], rows)
         explanation = schedule.get("explanation")
         extra = f"\n\n{explanation}" if explanation else ""
         blocks.append(f"{summary}\n\n{table}{extra}")
@@ -848,53 +824,53 @@ def _friday(state: dict) -> list[dict]:
     matches = [schedule for schedule in state.get("schedules") or [] if schedule.get("friday_off")]
     if matches:
         titles = "; ".join(f"{schedule['id']} {schedule.get('title')}" for schedule in matches)
-        return _reply(state, f"These schedules already leave Friday free: {titles}.")
+        return _reply(state, f"Friday already free: {titles}.")
     if state.get("eligibility"):
         prefs = dict(state.get("preferences") or {})
         prefs["friday_off"] = True
         prefs["preferred_days"] = [day for day in (prefs.get("preferred_days") or []) if day != "Fri"]
         state["preferences"] = prefs
-        _say(state, "CoordinatorAgent", "None of the current schedules leave Friday free. Replanning with Fridays off.")
+        _say(state, "CoordinatorAgent", "No Friday-free schedule. Replanning.")
         state["phase"] = "planning"
         return [_call(state, "plan_schedules")]
-    return _reply(state, "Plan a term first, and I can keep Friday free.")
+    return _reply(state, "Plan a term first.")
 
 
 def _replace(state: dict, course_id: str | None) -> list[dict]:
     if not course_id:
-        return _reply(state, "Name the course to replace, for example: Find a replacement for CS 146.")
+        return _reply(state, "Name the course. Example: replacement for CS 146.")
     schedule = selected_schedule(state)
     if schedule is None:
-        return _reply(state, "Select a schedule first, then ask for the replacement.")
+        return _reply(state, "Select a schedule first.")
     if course_id not in (schedule.get("courses") or []) and course_id not in {meeting["course_id"] for meeting in schedule.get("meetings") or []}:
-        return _reply(state, f"{course_id} is not on the selected schedule.")
+        return _reply(state, f"{course_id} isn't on the selected schedule.")
     state["repair_course"] = course_id
     state["explicit_approval"] = None
-    _say(state, "CoordinatorAgent", f"CoordinatorAgent asked SchedulePlannerAgent for a replacement for {course_id}.")
+    _say(state, "CoordinatorAgent", f"Finding a replacement for {course_id}.")
     return [_call(state, "repair_schedule")]
 
 
 def _remaining_answer(state: dict) -> str:
     audit = state.get("audit")
     if not audit:
-        return "I don't have a degree audit yet. Upload your documents and I'll map what's left."
+        return "No audit yet. Upload your documents."
     remaining = [f"{row['course_id']} ({row['title']})" for row in audit.get("remaining") or []]
     rejected = {row["course_id"]: row["reason"] for row in state.get("rejections") or []}
-    lines = ["You still need: " + ("; ".join(remaining) if remaining else "no concrete core courses.")]
+    lines = ["Still need: " + ("; ".join(remaining) if remaining else "nothing concrete.")]
     if audit.get("ambiguous"):
         lines.append("Flagged, not scheduled: " + " ".join(item["detail"] for item in audit["ambiguous"]))
     if audit.get("ge_remaining"):
-        lines.append("GE areas still open: " + ", ".join(audit["ge_remaining"]) + ".")
+        lines.append("GE open: " + ", ".join(audit["ge_remaining"]) + ".")
     ineligible = [rejected[course_id] for course_id in rejected if any(row["course_id"] == course_id for row in audit.get("remaining") or [])]
     if ineligible:
-        lines.append("Not eligible this term: " + " ".join(ineligible))
+        lines.append("Not eligible: " + " ".join(ineligible))
     return " ".join(lines)
 
 
 def _why_answer(state: dict, course_id: str | None) -> str:
     rejections = state.get("rejections") or []
     if not rejections:
-        return "No course was rejected in this session."
+        return "No rejections."
     if course_id:
         match = next((row for row in rejections if row["course_id"] == course_id), None)
         if match:
@@ -902,8 +878,8 @@ def _why_answer(state: dict, course_id: str | None) -> str:
         cleared = (state.get("eligibility") or {}).get("eligible") or []
         if any(row["course_id"] == course_id for row in cleared):
             evidence = next(row["evidence"] for row in cleared if row["course_id"] == course_id)
-            return f"{course_id} was not rejected. {evidence}"
-        return f"I don't have a rejection on file for {course_id}."
+            return f"{course_id} was cleared. {evidence}"
+        return f"No rejection for {course_id}."
     return " ".join(row["reason"] for row in rejections)
 
 
@@ -946,14 +922,12 @@ def _confirmation(schedule: dict) -> dict:
 
 def _describe_confirmation(state: dict) -> None:
     confirmation = state.get("confirmation") or {}
-    lines = ["These are the only classes that can be added:"]
-    for row in confirmation.get("classes") or []:
-        when = _when(row)
-        lines.append(
-            f"{row['course_id']} section {row['section']} ({row['component']}), class {row['class_number']}, {when}, {row['instructor']}, {row['location']}."
-        )
-    lines.append("Approve this list to add them to the shopping cart. Finish Enrolling will not be clicked.")
-    _say(state, "CoordinatorAgent", " ".join(lines), "warn")
+    rows = [
+        [row["course_id"], row["section"], row["class_number"], _when(row), row.get("instructor")]
+        for row in confirmation.get("classes") or []
+    ]
+    table = _markdown_table(["Course", "Sec", "Class", "When", "Instructor"], rows)
+    _say(state, "CoordinatorAgent", f"Approve these.\n\n{table}", "warn")
 
 
 def _markdown_cell(value) -> str:

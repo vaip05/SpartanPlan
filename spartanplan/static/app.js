@@ -17,6 +17,7 @@ const state = {
   uploads: [],
   lastPhase: "",
   lastConfirm: "",
+  chatSeen: null,
 };
 
 const $ = (id) => document.getElementById(id);
@@ -57,6 +58,40 @@ function showError(message) {
   const node = $("form-error");
   node.hidden = !message;
   node.textContent = message || "";
+}
+
+function visibleMessages(session) {
+  return (session?.timeline || []).filter((item) => item.status !== "working").length;
+}
+
+function setChatOpen(open) {
+  const panel = $("chat-panel");
+  const button = $("chat-toggle");
+  panel.hidden = !open;
+  button.setAttribute("aria-expanded", open ? "true" : "false");
+  button.classList.toggle("is-on", open);
+  if (!open) return;
+  state.chatSeen = visibleMessages(state.session);
+  $("chat-badge").hidden = true;
+  requestAnimationFrame(() => {
+    const node = $("timeline");
+    node.scrollTop = node.scrollHeight;
+    $("question").focus();
+  });
+}
+
+function syncChatBadge(session) {
+  const count = visibleMessages(session);
+  if (state.chatSeen == null) state.chatSeen = count;
+  const badge = $("chat-badge");
+  if (!$("chat-panel").hidden) {
+    state.chatSeen = count;
+    badge.hidden = true;
+    return;
+  }
+  const unread = count - state.chatSeen;
+  badge.hidden = unread <= 0;
+  badge.textContent = unread > 9 ? "9+" : String(unread);
 }
 
 function showTab(name) {
@@ -104,13 +139,84 @@ async function readFiles(fileList) {
   return documents;
 }
 
+function agentLabel(agent) {
+  if (agent === "You") return "You";
+  return String(agent || "").replace(/Agent$/, "");
+}
+
 function renderRoster(session) {
   const latest = {};
   for (const item of session?.timeline || []) latest[item.agent] = item.status;
   $("roster").innerHTML = AGENTS.map((agent) => {
     const status = latest[agent] || "";
-    return `<li><i class="dot ${escapeHtml(status)}"></i><span>${agent.replace("Agent", "")}</span></li>`;
+    const label = agentLabel(agent);
+    return `<li title="${escapeHtml(label)}"><i class="dot ${escapeHtml(status)}"></i></li>`;
   }).join("");
+}
+
+const rmpCache = new Map();
+const rmpQueue = new Set();
+const rmpInflight = new Set();
+let rmpTimer = 0;
+
+function rmpSearchUrl(instructor) {
+  const name = String(instructor || "").trim();
+  if (!name || /^(staff|tba|to be announced)$/i.test(name)) return "";
+  const primary = name.split("/")[0].trim();
+  const query = primary.includes(",") ? primary.split(",")[0].trim() : primary.split(/\s+/).filter(Boolean).at(-1) || "";
+  if (!query) return "";
+  return `https://www.ratemyprofessors.com/search/professors/881?q=${encodeURIComponent(query)}`;
+}
+
+function queueRmp(name) {
+  if (rmpCache.has(name) || rmpInflight.has(name)) return;
+  rmpQueue.add(name);
+  clearTimeout(rmpTimer);
+  rmpTimer = setTimeout(flushRmp, 40);
+}
+
+async function flushRmp() {
+  const names = [...rmpQueue];
+  rmpQueue.clear();
+  if (!names.length) return;
+  for (const name of names) rmpInflight.add(name);
+  try {
+    const payload = await api("/api/rmp", { names });
+    for (const name of names) rmpCache.set(name, payload.ratings?.[name] || null);
+  } catch {
+    for (const name of names) rmpCache.set(name, null);
+  } finally {
+    for (const name of names) rmpInflight.delete(name);
+  }
+  if (state.session) render(state.session);
+}
+
+function rmpMarkup(instructor) {
+  const name = String(instructor || "").trim();
+  if (!name || /^(staff|tba|to be announced)$/i.test(name)) return "—";
+  if (!rmpCache.has(name)) {
+    queueRmp(name);
+    return `<span class="rmp wait">…</span>`;
+  }
+  const row = rmpCache.get(name);
+  if (!row || row.rating == null) {
+    const href = rmpSearchUrl(name);
+    return href ? `<a class="rmp" href="${escapeHtml(href)}" target="_blank" rel="noopener noreferrer">—</a>` : "—";
+  }
+  const score = Number(row.rating).toFixed(1);
+  const band = row.rating >= 4 ? "high" : row.rating >= 3 ? "mid" : "low";
+  const again = row.again == null ? "" : ` · ${row.again}% would take again`;
+  const title = `${row.name} · ${row.count} ratings${row.department ? ` · ${row.department}` : ""}${again}`;
+  return `<a class="rmp ${band}" href="${escapeHtml(row.url)}" target="_blank" rel="noopener noreferrer" title="${escapeHtml(title)}">${score}</a>`;
+}
+
+function rmpLinks(instructor) {
+  const names = String(instructor || "")
+    .split("/")
+    .map((part) => part.trim())
+    .filter(Boolean);
+  const bits = names.map(rmpMarkup).filter((bit) => bit && bit !== "—");
+  return bits.join("") || "—";
 }
 
 function renderInline(text) {
@@ -129,12 +235,17 @@ function markdownTable(lines) {
   const head = rows[0] || [];
   const typeIndex = head.findIndex((cell) => cell.toLowerCase() === "type");
   const body = rows.slice(1).filter((row) => !row.every((cell) => /^:?-+:?$/.test(cell)));
+  const rmpIndex = head.findIndex((cell) => /^rmp$/i.test(cell) || /rate my professor/i.test(cell));
   const th = head.map((cell) => `<th>${escapeHtml(cell)}</th>`).join("");
   const tr = body
     .map((row) => {
       const online = /online/i.test(row.join(" "));
       return `<tr class="${online ? "is-online" : ""}">${row
         .map((cell, index) => {
+          if (index === rmpIndex) {
+            const query = /^https?:\/\//i.test(cell) ? decodeURIComponent((cell.match(/[?&]q=([^&]+)/) || [])[1] || "") : cell;
+            return `<td>${rmpMarkup(query)}</td>`;
+          }
           if (index === typeIndex && cell) {
             const kind = cell.toUpperCase();
             return `<td><span class="pill ${kind === "LAB" ? "lab" : ""}">${escapeHtml(cell)}</span></td>`;
@@ -145,6 +256,16 @@ function markdownTable(lines) {
     })
     .join("");
   return `<div class="table-wrap"><table class="grid"><thead><tr>${th}</tr></thead><tbody>${tr}</tbody></table></div>`;
+}
+
+function displayText(agent, text) {
+  let shown = String(text || "");
+  const prefix = `${agent} `;
+  if (agent && agent !== "You" && shown.startsWith(prefix) && /^[A-Za-z]/.test(shown.slice(prefix.length))) {
+    shown = shown.slice(prefix.length);
+    shown = shown[0].toUpperCase() + shown.slice(1);
+  }
+  return shown;
 }
 
 function renderMessage(text) {
@@ -161,14 +282,21 @@ function renderMessage(text) {
 
 function renderTimeline(session) {
   const items = session?.timeline || [];
-  $("timeline").innerHTML = items
-    .map(
-      (item) => `<li class="${escapeHtml(item.status || "")}">
-        <div class="who">${escapeHtml(item.agent)}${item.confidence != null ? ` · ${Math.round(item.confidence * 100)}%` : ""}</div>
-        <div class="msg">${renderMessage(item.text)}</div>
-      </li>`,
-    )
-    .join("") || `<li class="empty">The coordinator will log each specialist here.</li>`;
+  const working = [...items].reverse().find((item) => item.status === "working");
+  const workingIndex = working ? items.lastIndexOf(working) : -1;
+  const stillWorking = workingIndex >= 0 && !items.slice(workingIndex + 1).some((item) => item.status && item.status !== "working");
+  $("chat-status").textContent = stillWorking ? working.text : "Ready";
+  $("chat-toggle").classList.toggle("is-working", Boolean(stillWorking));
+  const visible = items.filter((item) => item.status !== "working");
+  $("timeline").innerHTML = visible
+    .map((item) => {
+      const mine = item.agent === "You" || item.status === "user";
+      return `<li class="bubble ${mine ? "mine" : ""} ${escapeHtml(item.status || "")}">
+        <div class="who">${escapeHtml(agentLabel(item.agent))}</div>
+        <div class="msg">${renderMessage(displayText(item.agent, item.text))}</div>
+      </li>`;
+    })
+    .join("") || `<li class="empty">Ask what's left, why a course was dropped, or for a swap.</li>`;
   const node = $("timeline");
   node.scrollTop = node.scrollHeight;
 }
@@ -177,7 +305,7 @@ function renderRequirements(session) {
   const audit = session?.audit;
   const facts = session?.document_facts;
   if (!audit) {
-    $("req-summary").textContent = "The degree audit appears here after the documents are read.";
+    $("req-summary").textContent = "Audit shows up after the documents are read.";
     $("flags").innerHTML = "";
     $("remaining").innerHTML = "";
     $("satisfied").innerHTML = "";
@@ -188,13 +316,13 @@ function renderRequirements(session) {
   const flags = [];
   for (const item of audit.ambiguous || []) flags.push(`<div class="flag warn"><strong>Ambiguous.</strong> ${escapeHtml(item.detail)}</div>`);
   for (const item of audit.disagreements || []) flags.push(`<div class="flag warn">${escapeHtml(item.detail)}</div>`);
-  for (const item of facts?.unclear || []) flags.push(`<div class="flag warn"><strong>Unclear, not applied.</strong> ${escapeHtml(item.detail)}</div>`);
+  for (const item of facts?.unclear || []) flags.push(`<div class="flag warn"><strong>Unclear.</strong> ${escapeHtml(item.detail)}</div>`);
   for (const item of facts?.unreadable || []) flags.push(`<div class="flag warn">${escapeHtml(item.name)}: ${escapeHtml(item.reason)}</div>`);
   if (audit.ge_remaining?.length) flags.push(`<div class="flag">GE still open: ${escapeHtml(audit.ge_remaining.join(", "))}</div>`);
   $("flags").innerHTML = flags.join("");
   $("remaining").innerHTML = (audit.remaining || [])
     .map((row) => `<li><strong>${escapeHtml(row.course_id)}</strong> ${escapeHtml(row.title)} · ${row.units} units</li>`)
-    .join("") || `<li class="empty">Nothing concrete is left.</li>`;
+    .join("") || `<li class="empty">Nothing left.</li>`;
   $("satisfied").innerHTML = (audit.satisfied || [])
     .map((row) => `<li><strong>${escapeHtml(row.course_id)}</strong> ${escapeHtml(row.grade || "")} · ${escapeHtml(row.evidence_source || "")}</li>`)
     .join("");
@@ -207,16 +335,15 @@ function renderRequirements(session) {
       return `<details>
         <summary>${escapeHtml(course.course_id)} · ${escapeHtml(course.title)} · ${course.units} units</summary>
         <p>${escapeHtml(course.description)}</p>
-        <p><strong>Prerequisites:</strong> ${escapeHtml(course.prerequisite_text)}</p>
-        <p><strong>Corequisites:</strong> ${escapeHtml(course.corequisite_text)}</p>
-        <p><strong>Level:</strong> ${escapeHtml(course.level)} · <strong>Category:</strong> ${escapeHtml(course.category)}${course.ge_category ? ` · ${escapeHtml(course.ge_category)}` : ""}</p>
-        <p><strong>Usually offered:</strong> ${escapeHtml((course.typical_terms || []).join(", "))}</p>
-        <p><strong>Restrictions:</strong> ${escapeHtml(course.restrictions)}</p>
-        <p><strong>Related components:</strong> ${escapeHtml((course.related_components || []).map((row) => `${row.component} ${row.section}`).join(", ") || "lecture only")}</p>
-        <p class="note">${escapeHtml(course.source)} · confidence ${Math.round((course.confidence || 0) * 100)}%</p>
+        <p><strong>Prereqs:</strong> ${escapeHtml(course.prerequisite_text)}</p>
+        <p><strong>Coreqs:</strong> ${escapeHtml(course.corequisite_text)}</p>
+        <p>${escapeHtml(course.level)} · ${escapeHtml(course.category)}${course.ge_category ? ` · ${escapeHtml(course.ge_category)}` : ""}</p>
+        <p><strong>Offered:</strong> ${escapeHtml((course.typical_terms || []).join(", "))}</p>
+        <p><strong>Limits:</strong> ${escapeHtml(course.restrictions)}</p>
+        <p><strong>Also:</strong> ${escapeHtml((course.related_components || []).map((row) => `${row.component} ${row.section}`).join(", ") || "lecture only")}</p>
       </details>`;
     })
-    .join("") || `<p class="empty">Catalog evidence shows up after CatalogSearchAgent runs.</p>`;
+    .join("") || `<p class="empty">Catalog shows up after search.</p>`;
 }
 
 function renderSchedules(session) {
@@ -235,6 +362,7 @@ function renderSchedules(session) {
             <td class="num">${escapeHtml(meeting.class_number)}</td>
             <td>${escapeHtml(when(meeting))}</td>
             <td>${escapeHtml(meeting.instructor)}</td>
+            <td class="rmp-cell">${rmpLinks(meeting.instructor)}</td>
             <td>${escapeHtml(meeting.location)}</td>
             <td>${online ? `<span class="pill online">online</span>` : escapeHtml(meeting.mode)}</td>
             <td class="num">${meeting.seats_open ?? "?"}</td>
@@ -262,6 +390,7 @@ function renderSchedules(session) {
                 <th>Class</th>
                 <th>When</th>
                 <th>Instructor</th>
+                <th>Rate My Professor</th>
                 <th>Location</th>
                 <th>Mode</th>
                 <th>Open</th>
@@ -271,13 +400,13 @@ function renderSchedules(session) {
           </table>
         </div>
         <ul class="reasons">${reasons}${warnings}</ul>
-        <button type="button" data-select="${escapeHtml(schedule.id)}">Select this schedule</button>
+        <button type="button" data-select="${escapeHtml(schedule.id)}">Select</button>
       </article>`;
     })
-    .join("") || `<p class="empty">Schedules appear after the planner and ranker finish.</p>`;
+    .join("") || `<p class="empty">Schedules show up after planning.</p>`;
   const rejected = session?.rejections || session?.eligibility?.rejected || [];
   $("rejections").innerHTML = rejected.length
-    ? `<h3>Prerequisite warnings</h3>${rejected
+    ? `<h3>Prereq warnings</h3>${rejected
         .map((row) => `<div class="flag warn">${escapeHtml(row.reason)}</div>`)
         .join("")}`
     : "";
@@ -287,15 +416,15 @@ function renderCart(session) {
   const cart = session?.cart;
   const monitor = session?.monitor;
   if (!cart) {
-    $("cart").innerHTML = `<p class="empty">Nothing is in a cart. Selecting a schedule only opens a confirmation.</p>`;
+    $("cart").innerHTML = `<p class="empty">Cart is empty. Pick a schedule first.</p>`;
     return;
   }
   const rows = (cart.classes || [])
     .map(
       (meeting) => `<div class="meeting">
-        <strong>${escapeHtml(meeting.course_id)} section ${escapeHtml(meeting.section)} (${escapeHtml(meeting.component)})</strong>
-        Class ${escapeHtml(meeting.class_number)} · ${escapeHtml(when(meeting))} · ${escapeHtml(meeting.instructor)}
-        <div><button type="button" data-close="${escapeHtml(meeting.class_number)}">Simulate this section filling up</button></div>
+        <strong>${escapeHtml(meeting.course_id)} ${escapeHtml(meeting.section)} · ${escapeHtml(meeting.component)}</strong>
+        <span>${escapeHtml(meeting.class_number)} · ${escapeHtml(when(meeting))} · ${escapeHtml(meeting.instructor)} ${rmpLinks(meeting.instructor)}</span>
+        <div><button type="button" data-close="${escapeHtml(meeting.class_number)}">Fill this section</button></div>
       </div>`,
     )
     .join("");
@@ -303,27 +432,38 @@ function renderCart(session) {
     .map((change) => `<div class="flag warn">${escapeHtml(change.detail)}</div>`)
     .join("");
   const summary = cart.summary || {};
+  const brief = (reason) => {
+    const text = String(reason || "");
+    if (/no Next button/i.test(text)) return "No Next button";
+    return text.length > 72 ? `${text.slice(0, 69)}…` : text;
+  };
   const outcome = (items, label) =>
     (items || []).length
-      ? `<div class="flag ${label === "successful" ? "ok" : "warn"}"><strong>${escapeHtml(label)}</strong>: ${(items || [])
-          .map((item) => `${escapeHtml(item.class_number)}${item.reason ? ` (${escapeHtml(item.reason)})` : ""}`)
-          .join("; ")}</div>`
+      ? `<ul class="outcomes ${label === "successful" ? "ok" : "warn"}">${(items || [])
+          .map(
+            (item) =>
+              `<li><strong>${escapeHtml(item.course_id || item.class_number)}</strong>${item.reason ? ` · ${escapeHtml(brief(item.reason))}` : ""}</li>`,
+          )
+          .join("")}</ul>`
       : "";
   $("cart").innerHTML = `<div class="cart-block">
-    <div class="stamp">NOT ENROLLED</div>
-    <p><strong>${escapeHtml(cart.system)}</strong></p>
-    <p>${escapeHtml(cart.message || "")}</p>
-    <p>Status: ${escapeHtml(cart.status)}. Semester: ${escapeHtml(cart.semester || cart.term || "—")}. Finish Enrolling clicked: ${cart.finish_enrolling_clicked ? "yes" : "no"}. Live automation: ${cart.live_automation ? "on" : "off"}.</p>
-    <p>Summary — successful: ${summary.successful_count ?? 0}, failed: ${summary.failed_count ?? 0}, skipped: ${summary.skipped_count ?? 0}.</p>
-    ${outcome(cart.successful || summary.successful, "successful")}
+    <div class="cart-top">
+      <div class="stamp">NOT ENROLLED</div>
+      <div class="counts">
+        <span class="count ok">${summary.successful_count ?? 0} added</span>
+        <span class="count bad">${summary.failed_count ?? 0} failed</span>
+        <span class="count">${summary.skipped_count ?? 0} skipped</span>
+      </div>
+    </div>
+    <p class="meta">${escapeHtml(cart.semester || cart.term || "—")} · Finish Enrolling not clicked</p>
     ${outcome(cart.failed || summary.failed, "failed")}
     ${outcome(cart.skipped || summary.skipped, "skipped")}
     ${rows}
     <div class="actions">
-      <button type="button" id="recheck">Ask if anything filled up</button>
-      <button type="button" id="restore">Restore demo seats</button>
+      <button type="button" id="recheck">Recheck seats</button>
+      <button type="button" id="restore">Restore seats</button>
     </div>
-    ${changes || (monitor ? `<p class="note">${escapeHtml(monitor.message || "")}</p>` : "")}
+    ${changes || (monitor?.message ? `<p class="note">${escapeHtml(monitor.message)}</p>` : "")}
   </div>`;
 }
 
@@ -334,6 +474,7 @@ function render(session) {
   $("phase-label").textContent = `${session.phase || "working"}${session.pending_task ? ` · ${session.pending_task}` : ""}`;
   renderRoster(session);
   renderTimeline(session);
+  syncChatBadge(session);
   renderRequirements(session);
   renderSchedules(session);
   renderCart(session);
@@ -370,7 +511,7 @@ function openApproval(session) {
     .map(
       (row) => {
         const full = row.status === "closed" || Number(row.seats_open) === 0;
-        return `<li class="${full ? "is-full" : ""}"><strong>${escapeHtml(row.course_id)}</strong> section ${escapeHtml(row.section)} (${escapeHtml(row.component)}) · class ${escapeHtml(row.class_number)} · ${escapeHtml(when(row))} · ${escapeHtml(row.instructor)}${full ? " · 0 open seats" : ""}</li>`;
+        return `<li class="${full ? "is-full" : ""}"><strong>${escapeHtml(row.course_id)}</strong> ${escapeHtml(row.section)} · ${escapeHtml(row.class_number)} · ${escapeHtml(when(row))} · ${escapeHtml(row.instructor)} ${rmpLinks(row.instructor)}${full ? " · full" : ""}</li>`;
       },
     )
     .join("");
@@ -407,7 +548,7 @@ $("files").addEventListener("change", async (event) => {
   state.uploads = await readFiles(event.target.files);
   $("file-note").textContent = state.uploads.length
     ? state.uploads.map((file) => file.name).join(", ")
-    : "No files selected. The demo uses the four sample exports.";
+    : "No files. Demo uses the sample exports.";
 });
 
 $("run-demo").addEventListener("click", async () => {
@@ -427,7 +568,7 @@ $("run-demo").addEventListener("click", async () => {
 $("plan-upload").addEventListener("click", async () => {
   try {
     if (!state.uploads.length) {
-      showError("Choose files first, or run the Maya Chen demo.");
+      showError("Choose files, or run the demo.");
       return;
     }
     const payload = await api("/api/plan", { documents: state.uploads, preferences: preferences(), mode: $("run-mode").value });
@@ -482,9 +623,25 @@ $("ask").addEventListener("submit", async (event) => {
 });
 
 $("run-mode").addEventListener("change", () => {
-  $("mode-note").textContent = $("run-mode").value === "browser"
-    ? "After you approve, headed Google Chrome opens MySJSU. Log in and complete Duo yourself. SpartanPlan then enters the approved class numbers into the shopping cart. Passwords and cookies are never stored. Finish Enrolling is never clicked."
-    : "Mock mode never contacts MySJSU. The cart you see is simulated, and final enrollment is not submitted.";
+  $("mode-note-text").textContent = $("run-mode").value === "browser"
+    ? "After you approve, Chrome opens MySJSU. You log in. Finish Enrolling is never clicked."
+    : "Demo cart only. MySJSU is not contacted.";
+});
+
+$("chat-toggle").addEventListener("click", () => {
+  setChatOpen($("chat-panel").hidden);
+});
+
+$("chat-close").addEventListener("click", () => setChatOpen(false));
+
+document.addEventListener("click", (event) => {
+  if ($("chat-panel").hidden) return;
+  if (event.target.closest(".chat-wrap")) return;
+  setChatOpen(false);
+});
+
+document.addEventListener("keydown", (event) => {
+  if (event.key === "Escape" && !$("chat-panel").hidden) setChatOpen(false);
 });
 
 setInterval(refresh, 800);

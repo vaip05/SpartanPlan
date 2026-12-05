@@ -51,9 +51,8 @@ chat = Protocol(spec=chat_protocol_spec)
 plan_protocol = new_protocol()
 
 WELCOME = (
-    f"SpartanPlan plans an SJSU term and stops at the shopping cart. "
-    f"Open http://127.0.0.1:{WEB_PORT} to upload a degree audit, or reply **plan demo** "
-    "for Maya Chen's 15-unit Spring 2027 plan with no classes before 10:00 and Fridays off. "
+    f"SpartanPlan stops at the shopping cart. "
+    f"Open http://127.0.0.1:{WEB_PORT}, or reply **plan demo**. "
     "I never ask for your password and I never click Finish Enrolling."
 )
 

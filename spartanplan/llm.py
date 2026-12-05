@@ -97,7 +97,7 @@ def explain_schedule(schedule: dict, prefs: dict) -> str | None:
     ]
     reasons = "; ".join(schedule.get("reasons") or [])
     raw = _complete(
-        "Explain in two short sentences why this SJSU schedule was recommended. "
+        "Explain in one short sentence why this SJSU schedule was recommended. "
         "Use only the facts given. Do not claim a class was enrolled.",
         f"Preferences: {json.dumps(prefs)}\nReasons: {reasons}\nMeetings:\n" + "\n".join(meetings),
     )

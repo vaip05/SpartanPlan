@@ -237,48 +237,48 @@ def _spread(found: list[dict], limit: int = 36) -> list[dict]:
 
 def _skip_summary(skips: list[str]) -> str:
     if not skips:
-        return "SchedulePlannerAgent did not have to skip any open, in-window sections."
+        return "No sections skipped."
     counts = {
-        "sections that start too early": 0,
-        "sections that end too late": 0,
-        "Friday sections": 0,
-        "closed sections": 0,
-        "waitlisted sections": 0,
-        "permission-required sections": 0,
-        "non-regular sessions": 0,
-        "non-undergraduate careers": 0,
-        "sections outside the preferred days": 0,
-        "sections in the wrong instruction mode": 0,
-        "lectures with no allowed lab": 0,
+        "early": 0,
+        "late": 0,
+        "Friday": 0,
+        "closed": 0,
+        "waitlist": 0,
+        "permission": 0,
+        "other session": 0,
+        "non-undergrad": 0,
+        "off preferred days": 0,
+        "wrong mode": 0,
+        "lecture without a lab": 0,
     }
     for reason in skips:
         text = reason.lower()
         if "before" in text:
-            counts["sections that start too early"] += 1
+            counts["early"] += 1
         elif "after" in text:
-            counts["sections that end too late"] += 1
+            counts["late"] += 1
         elif "friday" in text:
-            counts["Friday sections"] += 1
+            counts["Friday"] += 1
         elif "closed" in text:
-            counts["closed sections"] += 1
+            counts["closed"] += 1
         elif "waitlist" in text:
-            counts["waitlisted sections"] += 1
+            counts["waitlist"] += 1
         elif "permission" in text:
-            counts["permission-required sections"] += 1
+            counts["permission"] += 1
         elif "session" in text:
-            counts["non-regular sessions"] += 1
+            counts["other session"] += 1
         elif "career" in text:
-            counts["non-undergraduate careers"] += 1
+            counts["non-undergrad"] += 1
         elif "preferred days" in text:
-            counts["sections outside the preferred days"] += 1
+            counts["off preferred days"] += 1
         elif "not online" in text or "not in person" in text:
-            counts["sections in the wrong instruction mode"] += 1
+            counts["wrong mode"] += 1
         elif "lab" in text:
-            counts["lectures with no allowed lab"] += 1
+            counts["lecture without a lab"] += 1
     parts = [f"{count} {label}" for label, count in counts.items() if count]
     if not parts:
-        return "SchedulePlannerAgent skipped sections that did not fit the preferences."
-    return "SchedulePlannerAgent skipped " + ", ".join(parts) + "."
+        return "Skipped sections that didn't fit."
+    return "Skipped " + ", ".join(parts) + "."
 
 
 def plan_schedules(payload: dict) -> dict:
@@ -324,14 +324,12 @@ def plan_schedules(payload: dict) -> dict:
     blockers = []
     if not found:
         if not courses:
-            blockers.append("No eligible courses were left to schedule.")
+            blockers.append("No eligible courses left.")
         else:
-            blockers.append(
-                f"No combination of the eligible courses fits {prefs.get('units')} units under the current time, day, and mode limits."
-            )
+            blockers.append(f"Nothing fits {prefs.get('units')} units with these limits.")
     lab_note = None
     if found and any(not is_lecture(meeting) for schedule in found for meeting in schedule["meetings"]):
-        lab_note = "SchedulePlannerAgent paired lectures with their published lab sections."
+        lab_note = "Labs paired with lectures."
     notes = [note for note in (_skip_summary(skips), lab_note) if note]
     return {
         "ok": True,
@@ -346,30 +344,30 @@ def plan_schedules(payload: dict) -> dict:
 
 
 def _score(schedule: dict, prefs: dict) -> tuple[float, list[str]]:
-    reasons = ["Uses only courses whose prerequisites are already satisfied."]
+    reasons = ["Prereqs met."]
     score = 50.0
     core = sum(1 for meeting in schedule["meetings"] if meeting.get("category") in {"major_core", "writing", "major_support"} and is_lecture(meeting))
     priority = prefs.get("priority") or "graduation"
     if priority == "graduation":
         score += core * 8
         score += sum(4 for meeting in schedule["meetings"] if meeting.get("mode") == "in_person" and is_lecture(meeting))
-        reasons.append("Leans toward the major requirements you can take now.")
+        reasons.append("Major courses first.")
     elif priority == "easier":
         score += (6 - schedule["campus_day_count"]) * 12
         if schedule.get("earliest") and schedule["earliest"] >= "12:00":
             score += 8
-            reasons.append("Keeps the first meeting at or after noon.")
-        reasons.append(f"Uses {schedule['campus_day_count']} campus days.")
+            reasons.append("Starts at noon or later.")
+        reasons.append(f"{schedule['campus_day_count']} campus days.")
     elif priority == "open_seats":
         score += schedule["total_open_seats"]
-        reasons.append(f"Adds up to {schedule['total_open_seats']} open seats across the sections.")
+        reasons.append(f"{schedule['total_open_seats']} open seats.")
     if schedule["friday_off"]:
         score += 6
-        reasons.append("Leaves Friday free.")
+        reasons.append("Friday off.")
     if schedule.get("earliest"):
-        reasons.append(f"Earliest meeting is {schedule['earliest']}.")
+        reasons.append(f"Starts {schedule['earliest']}.")
     else:
-        reasons.append("The meetings that have a clock time fit the requested window. The rest are online with no set time.")
+        reasons.append("Timed classes fit the window. Others are online.")
     professors = [name.lower() for name in prefs.get("preferred_professors") or []]
     if professors:
         hits = [
@@ -381,9 +379,9 @@ def _score(schedule: dict, prefs: dict) -> tuple[float, list[str]]:
             score += 15 * len(set(hits))
             reasons.append(f"Includes {', '.join(sorted(set(hits)))}.")
     if any(meeting.get("requires_lab") for meeting in schedule["meetings"]):
-        reasons.append("Includes the required CS 151 lab.")
+        reasons.append("CS 151 lab included.")
     days = ", ".join(schedule["campus_days"]) if schedule["campus_days"] else "no campus days"
-    reasons.append(f"Campus days: {days}.")
+    reasons.append(days + ".")
     return score, reasons
 
 

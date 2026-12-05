@@ -104,9 +104,9 @@ def monitor(payload: dict) -> dict:
                 }
             )
     if changes:
-        message = "MonitoringAgent found " + " ".join(change["detail"] for change in changes)
+        message = "Changed: " + " ".join(change["detail"] for change in changes)
     else:
-        message = "MonitoringAgent found no changes in your selected sections."
+        message = "No changes."
     return {
         "ok": True,
         "changes": changes,

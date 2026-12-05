@@ -73,6 +73,22 @@ def cart_step_allowed(label: str) -> bool:
     return text in _CART_STEPS
 
 
+def decorative_pushbutton(class_name: str) -> bool:
+    """PeopleSoft draws each button as three anchors. Left and Right are caps."""
+    tokens = {part.lower() for part in (class_name or "").split()}
+    return "pspushbutton" in tokens and bool({"left", "right"} & tokens)
+
+
+def cart_enter_control(element_id: str) -> bool:
+    """Add Classes Enter. Proceed and Finish Enrolling use a different id."""
+    upper = (element_id or "").upper()
+    if "SSR_PB_ADDTOLIST" not in upper:
+        return False
+    if "SSR_PB_SUBMIT" in upper or "FINISH" in upper:
+        return False
+    return True
+
+
 def assert_click_allowed(label: str) -> None:
     if not button_allowed(label):
         raise RuntimeError(f"Refusing to click {label!r}.")
@@ -364,6 +380,8 @@ def _click_step(page, label: str) -> bool:
             try:
                 if not item.is_visible():
                     continue
+                if decorative_pushbutton(item.get_attribute("class") or ""):
+                    continue
                 text = _control_label(item)
             except Exception:
                 continue
@@ -395,6 +413,60 @@ def _wait_click_step(page, label: str, timeout_seconds: float = 20) -> bool:
         if _click_step(page, label):
             return True
         page.wait_for_timeout(350)
+    return False
+
+
+def _frame_is_visible(frame) -> bool:
+    try:
+        if frame.parent_frame is None:
+            return True
+        return frame.frame_element().is_visible()
+    except Exception:
+        return False
+
+
+def _click_hidden_add_to_list(page) -> bool:
+    """Fire Add-to-List when the only Enter control is PeopleSoft's hidden cap.
+
+    The rest of the add still follows the visible Next step and the success banner.
+    """
+    if looks_like_finish_page(_page_text(page)):
+        raise RuntimeError("Refusing to click on the final enrollment page. Finish Enrolling was not clicked.")
+    if _password_visible(page):
+        raise RuntimeError("Refusing to press Enter while a password field is visible.")
+    hidden = []
+    for frame in page.frames:
+        if not _frame_is_visible(frame):
+            continue
+        try:
+            locator = frame.locator("a[id*='SSR_PB_ADDTOLIST'], input[id*='SSR_PB_ADDTOLIST']")
+            count = min(locator.count(), 6)
+        except Exception:
+            continue
+        for index in range(count):
+            item = locator.nth(index)
+            try:
+                element_id = item.get_attribute("id") or ""
+            except Exception:
+                continue
+            if not cart_enter_control(element_id):
+                continue
+            label = _control_label(item)
+            if label and not cart_step_allowed(label):
+                continue
+            try:
+                if item.is_visible() and not decorative_pushbutton(item.get_attribute("class") or ""):
+                    item.click(timeout=2500)
+                    return True
+            except Exception:
+                pass
+            hidden.append(item)
+    for item in hidden:
+        try:
+            item.evaluate("el => el.click()")
+            return True
+        except Exception:
+            continue
     return False
 
 
@@ -552,8 +624,8 @@ def _place_one_class(page, class_number: str, course_id: str | None = None) -> s
         return "The class number field was not on the page."
     field.click(timeout=2000)
     field.fill("")
-    field.fill(class_number)
-    if not _wait_click_step(page, "Enter", timeout_seconds=10):
+    field.fill(str(class_number))
+    if not _wait_click_step(page, "Enter", timeout_seconds=10) and not _click_hidden_add_to_list(page):
         return "The Enter button for the class number was not found."
 
     # Every class has a preferences step with Next. Ignore leftover banners from earlier adds.

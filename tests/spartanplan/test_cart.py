@@ -8,8 +8,10 @@ from spartanplan.browser_cart import (
     _added_to_cart_banner,
     assert_click_allowed,
     button_allowed,
+    cart_enter_control,
     cart_step_allowed,
     decide_action,
+    decorative_pushbutton,
     host_ok,
     looks_like_auth_page,
     page_matches_cart,
@@ -158,6 +160,10 @@ class CartTests(unittest.TestCase):
         self.assertTrue(cart_step_allowed("Continue"))
         self.assertFalse(cart_step_allowed("Proceed to Step 2 of 3"))
         self.assertFalse(cart_step_allowed("Finish Enrolling"))
+        self.assertTrue(decorative_pushbutton("PSPUSHBUTTON Left"))
+        self.assertFalse(decorative_pushbutton("PSPUSHBUTTON"))
+        self.assertTrue(cart_enter_control("DERIVED_REGFRM1_SSR_PB_ADDTOLIST"))
+        self.assertFalse(cart_enter_control("DERIVED_REGFRM1_SSR_PB_SUBMIT"))
         with self.assertRaises(RuntimeError):
             assert_click_allowed("Finish Enrolling")
         self.assertTrue(host_ok("https://one.sjsu.edu/psp/class"))

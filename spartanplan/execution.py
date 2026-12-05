@@ -77,7 +77,4 @@ def summarize_message(summary: dict, mode: str) -> str:
     ok_n = summary.get("successful_count", 0)
     fail_n = summary.get("failed_count", 0)
     skip_n = summary.get("skipped_count", 0)
-    return (
-        f"EnrollmentCartAgent ({mode}) finished cart execution: "
-        f"{ok_n} successful, {fail_n} failed, {skip_n} skipped."
-    )
+    return f"EnrollmentCartAgent ({mode}): {ok_n} successful, {fail_n} failed, {skip_n} skipped."
