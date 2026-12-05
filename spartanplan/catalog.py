@@ -5,11 +5,14 @@ rooms, instructors, and the published open-seat count are loaded from
 https://www.sjsu.edu/classes/schedules/ unless SPARTAN_SCHEDULE=demo.
 """
 
+import logging
 import os
 import re
 import threading
 
 from spartanplan.config import CATALOG_SOURCE
+
+log = logging.getLogger("spartanplan.catalog")
 
 SOURCE = CATALOG_SOURCE
 _LOCK = threading.Lock()
@@ -329,12 +332,28 @@ def use_demo_schedule() -> bool:
     return os.getenv("SPARTAN_SCHEDULE", "live").strip().lower() == "demo"
 
 
+def _demo_raw_for_term(term: str) -> list[dict]:
+    return [row for row in SECTIONS if row["term"] == term]
+
+
 def _raw_for_term(term: str) -> list[dict]:
     if use_demo_schedule():
-        return [row for row in SECTIONS if row["term"] == term]
+        return _demo_raw_for_term(term)
     from spartanplan.schedule_feed import load_sections
 
-    return load_sections(term) or []
+    rows = load_sections(term) or []
+    if rows:
+        return rows
+    # Live feed can be empty (term not published yet, SSL/network failures).
+    # Fall back so the Maya Chen demo and planner still produce schedules.
+    demo = _demo_raw_for_term(term)
+    if demo:
+        log.warning(
+            "No published sections for %s; using the built-in demo schedule (%s rows).",
+            term,
+            len(demo),
+        )
+    return demo
 
 
 def _decorate_rows(raws: list[dict]) -> list[dict]:

@@ -332,8 +332,18 @@ def _password_visible(page) -> bool:
     return False
 
 
+def _control_label(item) -> str:
+    try:
+        tag = (item.evaluate("el => el.tagName") or "").upper()
+        if tag == "INPUT":
+            return " ".join((item.get_attribute("value") or "").split())
+        return " ".join((item.inner_text(timeout=300) or "").split())
+    except Exception:
+        return ""
+
+
 def _click_step(page, label: str) -> bool:
-    """Click one shopping-cart step. Never clicks Finish Enrolling."""
+    """Click a visible shopping-cart step. Never clicks Finish Enrolling."""
     wanted = " ".join(label.lower().split())
     if not cart_step_allowed(wanted):
         raise RuntimeError(f"Refusing to click {label!r}.")
@@ -341,23 +351,50 @@ def _click_step(page, label: str) -> bool:
         raise RuntimeError("Refusing to click on the final enrollment page. Finish Enrolling was not clicked.")
     if wanted == "enter" and _password_visible(page):
         raise RuntimeError("Refusing to press Enter while a password field is visible.")
+
+    candidates = []
     for frame in page.frames:
         try:
             locator = frame.locator("a, button, input[type='button'], input[type='submit']")
-            count = min(locator.count(), 80)
+            count = min(locator.count(), 100)
         except Exception:
             continue
         for index in range(count):
             item = locator.nth(index)
             try:
-                tag = item.evaluate("el => el.tagName")
-                text = item.get_attribute("value") if tag == "INPUT" else item.inner_text(timeout=400)
+                if not item.is_visible():
+                    continue
+                text = _control_label(item)
             except Exception:
                 continue
-            if " ".join((text or "").lower().split()) != wanted:
+            if " ".join(text.lower().split()) != wanted:
                 continue
-            item.click()
+            candidates.append(item)
+
+    for item in candidates:
+        try:
+            item.scroll_into_view_if_needed(timeout=1000)
+        except Exception:
+            pass
+        try:
+            item.click(timeout=2500)
             return True
+        except Exception:
+            try:
+                item.click(timeout=1500, force=True)
+                return True
+            except Exception:
+                continue
+    return False
+
+
+def _wait_click_step(page, label: str, timeout_seconds: float = 20) -> bool:
+    """Poll until a visible control can be clicked. Avoids Playwright retrying a hidden twin."""
+    deadline = time.time() + timeout_seconds
+    while time.time() < deadline:
+        if _click_step(page, label):
+            return True
+        page.wait_for_timeout(350)
     return False
 
 
@@ -366,14 +403,59 @@ def _class_field_anywhere(page):
         for selector in _PROVISIONAL_CLASS_FIELD_SELECTORS:
             try:
                 field = frame.locator(selector)
-                if field.count():
-                    element = field.first
+                count = min(field.count(), 6)
+            except Exception:
+                continue
+            for index in range(count):
+                element = field.nth(index)
+                try:
+                    if not element.is_visible():
+                        continue
                     if (element.get_attribute("type") or "").lower() == "password":
                         continue
                     return element
-            except Exception:
-                continue
+                except Exception:
+                    continue
     return None
+
+
+def _added_to_cart_banner(text: str, class_number: str | None = None, course_id: str | None = None) -> bool:
+    """True only when the success banner is for this class (not a leftover from the previous add)."""
+    body = (text or "").lower()
+    if "added to your shopping cart" not in body:
+        return False
+    markers = [str(class_number or "").lower(), (course_id or "").lower()]
+    markers = [marker for marker in markers if marker]
+    if not markers:
+        return True
+    return any(marker in body for marker in markers)
+
+
+def _on_class_preferences(text: str) -> bool:
+    body = (text or "").lower()
+    return "enrollment preferences" in body or "class preferences" in body or (
+        "select classes to add" in body and "next" in body and "enter class number" not in body
+    )
+
+
+def _wait_for_entry_ready(page, timeout_seconds: float = 20) -> bool:
+    """Wait until the Enter Class Number box is stable after an add."""
+    deadline = time.time() + timeout_seconds
+    stable = 0
+    while time.time() < deadline:
+        if _password_visible(page):
+            page.wait_for_timeout(400)
+            continue
+        field = _class_field_anywhere(page)
+        body = _page_text(page).lower()
+        if field is not None and "enter class number" in body and not _on_class_preferences(body):
+            stable += 1
+            if stable >= 2:
+                return True
+        else:
+            stable = 0
+        page.wait_for_timeout(400)
+    return _class_field_anywhere(page) is not None
 
 
 def _term_matches(text: str, term: str) -> bool:
@@ -402,10 +484,10 @@ def _choose_add_classes(page) -> bool:
                     if go.count() and not looks_like_finish_page(_page_text(page)):
                         go.first.click()
                     return True
-        for name in ("Add Classes", "Add a Class", "Enroll"):
+        for name in ("Add Classes", "Add a Class"):
             try:
                 link = frame.get_by_role("link", name=name, exact=True)
-                if link.count():
+                if link.count() and link.first.is_visible():
                     _click_step(page, name)
                     return True
             except Exception:
@@ -459,27 +541,58 @@ def _open_add_classes(page, term: str) -> bool:
     return _class_field_anywhere(page) is not None
 
 
-def _place_one_class(page, class_number: str) -> str:
-    """Enter one class number and click Next so it sits in the shopping cart."""
+def _place_one_class(page, class_number: str, course_id: str | None = None) -> str:
+    """Enter one class number, click Next on preferences, then wait for a stable cart page."""
     if not host_ok(page.url):
         return "The page left sjsu.edu before the class was added."
+    if not _wait_for_entry_ready(page, timeout_seconds=12):
+        return "The class number field was not on the page."
     field = _class_field_anywhere(page)
     if field is None:
         return "The class number field was not on the page."
+    field.click(timeout=2000)
     field.fill("")
     field.fill(class_number)
-    if not _click_step(page, "Enter"):
+    if not _wait_click_step(page, "Enter", timeout_seconds=10):
         return "The Enter button for the class number was not found."
-    page.wait_for_timeout(1500)
-    if looks_like_finish_page(_page_text(page)):
-        return "Stopped on the final enrollment page. Finish Enrolling was not clicked."
-    if not _click_step(page, "Next"):
+
+    # Every class has a preferences step with Next. Ignore leftover banners from earlier adds.
+    prefs_deadline = time.time() + 25
+    clicked_next = False
+    while time.time() < prefs_deadline:
+        body = _page_text(page)
+        if looks_like_finish_page(body):
+            return "Stopped on the final enrollment page. Finish Enrolling was not clicked."
+        if _added_to_cart_banner(body, class_number, course_id):
+            clicked_next = True
+            break
+        on_prefs = _on_class_preferences(body) or (
+            _class_field_anywhere(page) is None and "next" in body.lower()
+        )
+        if on_prefs and _wait_click_step(page, "Next", timeout_seconds=4):
+            clicked_next = True
+            break
+        page.wait_for_timeout(300)
+    if not clicked_next:
         return "The class review page had no Next button, so it was not placed in the cart."
-    page.wait_for_timeout(1500)
-    body = _page_text(page)
-    if looks_like_finish_page(body):
-        return "Stopped on the final enrollment page. Finish Enrolling was not clicked."
-    if class_number in body:
+
+    page.wait_for_timeout(800)
+
+    # Settle only on a success banner for THIS class, then wait for the entry box again.
+    settle_deadline = time.time() + 20
+    saw_success = False
+    while time.time() < settle_deadline:
+        body = _page_text(page)
+        if looks_like_finish_page(body):
+            return "Stopped on the final enrollment page. Finish Enrolling was not clicked."
+        if _added_to_cart_banner(body, class_number, course_id):
+            saw_success = True
+        if saw_success and _wait_for_entry_ready(page, timeout_seconds=2):
+            page.wait_for_timeout(700)
+            return ""
+        page.wait_for_timeout(350)
+
+    if _added_to_cart_banner(_page_text(page), class_number, course_id):
         return ""
     return f"Class {class_number} did not appear in the shopping cart."
 
@@ -503,8 +616,18 @@ def _live_add(page, payload: dict, meetings: list[dict]) -> dict:
         if any(str(row["class_number"]) == class_number for row in added):
             skipped.append(outcome_row(class_number, "skipped", f"{class_number} is already in the cart.", meeting))
             continue
+        if not _wait_for_entry_ready(page, timeout_seconds=15):
+            failed.append(
+                outcome_row(
+                    class_number,
+                    "failed",
+                    "Add Classes page was not ready for the next class number.",
+                    meeting,
+                )
+            )
+            break
         try:
-            problem = _place_one_class(page, class_number)
+            problem = _place_one_class(page, class_number, meeting.get("course_id"))
         except Exception as exc:
             log.warning("Cart add stopped: %s", exc)
             problem = str(exc)

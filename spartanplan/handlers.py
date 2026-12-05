@@ -12,13 +12,14 @@ def search_sections(payload: dict) -> dict:
     term = payload.get("term") or "Spring 2027"
     course_ids = payload.get("course_ids") or []
     rows = sections_for(term, course_ids)
+    source = rows[0]["source"] if rows else "SJSU class schedule"
     return {
         "ok": True,
         "term": term,
         "sections": rows,
         "count": len(rows),
         "confidence": 0.99 if rows else 0.4,
-        "source": rows[0]["source"] if rows else "SJSU class schedule",
+        "source": source,
     }
 
 

@@ -5,6 +5,7 @@ os.environ["SPARTAN_SCHEDULE"] = "demo"
 import unittest
 
 from spartanplan.browser_cart import (
+    _added_to_cart_banner,
     assert_click_allowed,
     button_allowed,
     cart_step_allowed,
@@ -138,6 +139,13 @@ class CartTests(unittest.TestCase):
         self.assertNotIn("credential", request)
         self.assertFalse(request["allow_enroll"])
         self.assertTrue(request["replacement_requires_approval"])
+
+    def test_success_banner_is_tied_to_the_current_class(self):
+        banner = "CS 151 has been added to your Shopping Cart."
+        self.assertTrue(_added_to_cart_banner(banner, "29771", "CS 151"))
+        self.assertTrue(_added_to_cart_banner(banner, None, "CS 151"))
+        self.assertFalse(_added_to_cart_banner(banner, "29728", "MATH 161A"))
+        self.assertFalse(_added_to_cart_banner("Enter Class Number", "29771", "CS 151"))
 
     def test_browser_controls_cannot_finish_enrollment(self):
         self.assertFalse(button_allowed("Finish Enrolling"))

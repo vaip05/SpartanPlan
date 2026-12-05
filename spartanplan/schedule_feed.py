@@ -254,9 +254,23 @@ def _read_json_cache(term: str) -> list[dict] | None:
     return rows if isinstance(rows, list) and rows else None
 
 
+def _ssl_context():
+    try:
+        import certifi
+        import ssl
+
+        return ssl.create_default_context(cafile=certifi.where())
+    except Exception:
+        return None
+
+
 def _download(url: str) -> str:
     request = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
-    with urllib.request.urlopen(request, timeout=45) as response:
+    context = _ssl_context()
+    kwargs = {"timeout": 45}
+    if context is not None:
+        kwargs["context"] = context
+    with urllib.request.urlopen(request, **kwargs) as response:
         raw = response.read()
     return raw.decode("utf-8", errors="replace")
 
