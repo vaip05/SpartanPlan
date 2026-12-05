@@ -1,10 +1,13 @@
 """Parse SpartanPlan sample documents and student uploads.
 
-The demo format is a readable text export. Images and unknown files are
-returned as unreadable instead of being guessed.
+Supports the pipe-delimited demo exports and unofficial MySJSU-style
+transcript PDFs/text. Images and empty PDFs are returned as unreadable
+instead of being guessed.
 """
 
+import base64
 import re
+from io import BytesIO
 from pathlib import Path
 
 from spartanplan.catalog import course_sort_key
@@ -26,8 +29,30 @@ ROADMAP_LINE = re.compile(
     r"^(Fall|Spring|Summer|Winter)\s+(\d{4})\s*\|\s*([A-Z]{2,5})\s*(\d+[A-Z]?)(?:\s*\|\s*(.+))?$",
     re.IGNORECASE,
 )
+SEMESTER_HEADER = re.compile(
+    r"^(Fall|Spring|Summer|Winter)\s+SEMESTER\s+(\d{4})\s*$",
+    re.IGNORECASE,
+)
+UNOFFICIAL_GRADED = re.compile(
+    r"^([A-Z]{2,5})\s+(\d+[A-Z]?)\s+(.+?)\s+(\d+\.\d+)\s+(\d+\.\d+)\s+(\d+\.\d+)\s+([A-DF][+\-]?|CR|NC|W|WU|I|RP)\s+([\d.]+)\s*$",
+    re.IGNORECASE,
+)
+UNOFFICIAL_OPEN = re.compile(
+    r"^([A-Z]{2,5})\s+(\d+[A-Z]?)\s+(.+?)\s+(\d+\.\d+)\s*$",
+    re.IGNORECASE,
+)
+UNOFFICIAL_AP = re.compile(
+    r"^AP\s+(.+?)\s+(\d+\.\d+)\s+(Fall|Spring|Summer|Winter)\s+(\d{4})\s+(\d)\s*$",
+    re.IGNORECASE,
+)
+SKIP_LINE = re.compile(
+    r"^(UA\s+UG\s+UE|SEMESTER TOTAL|SJSU CUM|ALL COLLEGE|EXTERNAL CREDIT|UGD\s*-|DEGREE OBJECTIVE|"
+    r"Undergraduate requirements|UNIVERSITY MEMORANDUM|UNDERGRADUATE RECORD|DEMO\s*/|SpartanPlan testing|"
+    r"San Jose State University|STUDENT NUMBER|BIRTH MO/DAY|DATE PRINTED|-+\s*\d+\s+of\s+\d+|--+)",
+    re.IGNORECASE,
+)
 META = {
-    "student": re.compile(r"^Student:\s*(.+)$", re.IGNORECASE),
+    "student": re.compile(r"^(?:Student|STUDENT NAME):\s*(.+)$", re.IGNORECASE),
     "major": re.compile(r"^Major:\s*(.+)$", re.IGNORECASE),
     "catalog_year": re.compile(r"^Catalog year:\s*(.+)$", re.IGNORECASE),
 }
@@ -72,16 +97,60 @@ def _course_row(term: str, year: str, subject: str, number: str, title: str, uni
 
 
 def _classify(text: str) -> str:
-    head = text[:900].lower()
+    head = text[:1200].lower()
     if "degree audit" in head:
         return "degree_audit"
     if "transfer credit" in head or "exam report" in head:
         return "transfer"
     if "academic roadmap" in head or "roadmap" in head:
         return "roadmap"
-    if "transcript" in head:
+    if (
+        "transcript" in head
+        or "undergraduate record" in head
+        or "student name:" in head
+        or "semester total" in head
+    ):
         return "transcript"
     return "unknown"
+
+
+def _document_text(document: dict) -> str:
+    text = document.get("text") or ""
+    mime = (document.get("mime") or "").lower()
+    name = (document.get("name") or "").lower()
+    is_pdf = mime == "application/pdf" or name.endswith(".pdf")
+    if not is_pdf:
+        return text
+
+    data = None
+    b64 = document.get("b64")
+    if b64:
+        try:
+            data = base64.b64decode(b64)
+        except Exception:
+            data = None
+    elif text.lstrip().startswith("%PDF"):
+        data = text.encode("latin-1", errors="ignore")
+    if data is None:
+        return text
+
+    try:
+        from pypdf import PdfReader
+
+        reader = PdfReader(BytesIO(data))
+        extracted = "\n".join((page.extract_text() or "") for page in reader.pages)
+        return extracted if extracted.strip() else text
+    except Exception:
+        return text
+
+
+def _format_student_name(raw: str) -> str:
+    name = raw.strip()
+    if "," in name:
+        last, first = [part.strip() for part in name.split(",", 1)]
+        if first and last:
+            return f"{first} {last}"
+    return name
 
 
 def _empty_partial(name: str, kind: str) -> dict:
@@ -127,8 +196,7 @@ def _area_list(line: str) -> list[str]:
 def parse_document(document: dict) -> dict:
     name = document.get("name") or "upload"
     mime = (document.get("mime") or "text/plain").lower()
-    text = document.get("text") or ""
-    if mime.startswith("image/") or document.get("b64"):
+    if mime.startswith("image/"):
         partial = _empty_partial(name, "image")
         partial["unreadable"] = {
             "name": name,
@@ -136,7 +204,9 @@ def parse_document(document: dict) -> dict:
         }
         partial["confidence"] = 0.2
         return partial
-    if mime == "application/pdf" and not text.strip():
+
+    text = _document_text(document)
+    if (mime == "application/pdf" or name.lower().endswith(".pdf")) and not text.strip():
         partial = _empty_partial(name, "pdf")
         partial["unreadable"] = {
             "name": name,
@@ -156,19 +226,26 @@ def parse_document(document: dict) -> dict:
         return partial
 
     section = ""
+    current_term = ""
     extracted = 0
     for raw_line in text.replace("\r\n", "\n").split("\n"):
-        line = raw_line.strip()
+        line = " ".join(raw_line.split()).strip()
         if not line:
             continue
         if _meta(line, partial):
             if partial.get("student"):
-                partial["student_name"] = partial.pop("student")
+                partial["student_name"] = _format_student_name(partial.pop("student"))
             continue
         header = line.upper()
+        semester = SEMESTER_HEADER.match(line)
+        if semester:
+            current_term = f"{semester.group(1).title()} {semester.group(2)}"
+            section = "COMPLETED"
+            continue
         if header in {
             "COMPLETED",
             "IN PROGRESS",
+            "ENROLLED",
             "GE SATISFIED",
             "GE IN PROGRESS",
             "GE REMAINING",
@@ -180,19 +257,67 @@ def parse_document(document: dict) -> dict:
             "RECOMMENDED",
             "STRETCH",
         }:
-            section = header
+            section = "IN PROGRESS" if header == "ENROLLED" else header
+            continue
+        if SKIP_LINE.match(line):
             continue
 
         if kind == "transcript":
             match = COURSE_LINE.match(line)
-            if not match:
+            if match:
+                row = _course_row(*match.groups(), name)
+                extracted += 1
+                if section == "IN PROGRESS" or row["grade"] == "IP":
+                    partial["in_progress"].append(row)
+                else:
+                    partial["completed"].append(row)
                 continue
-            row = _course_row(*match.groups(), name)
-            extracted += 1
-            if section == "IN PROGRESS" or row["grade"] == "IP":
+
+            ap = UNOFFICIAL_AP.match(line)
+            if ap:
+                exam, units, term, year, score = ap.groups()
+                partial["unclear"].append(
+                    {
+                        "detail": f"AP {exam.strip()} (score {score}, {term.title()} {year}, {units} UE) recorded without an articulated course id.",
+                        "units": float(units),
+                        "source": name,
+                    }
+                )
+                extracted += 1
+                continue
+
+            graded = UNOFFICIAL_GRADED.match(line)
+            if graded:
+                subject, number, title, units, _ug, _ue, grade, _gp = graded.groups()
+                row = _course_row(
+                    *(current_term.split() or ["Unknown", "0000"]),
+                    subject,
+                    number,
+                    title,
+                    units,
+                    grade,
+                    "sjsu",
+                    name,
+                )
+                if current_term:
+                    row["term"] = current_term
+                extracted += 1
+                if section == "IN PROGRESS" or grade.upper() == "IP":
+                    partial["in_progress"].append(row)
+                else:
+                    partial["completed"].append(row)
+                continue
+
+            open_row = UNOFFICIAL_OPEN.match(line)
+            if open_row and section == "IN PROGRESS":
+                subject, number, title, units = open_row.groups()
+                term_parts = current_term.split() if current_term else ["Unknown", "0000"]
+                row = _course_row(*term_parts, subject, number, title, units, "IP", "sjsu", name)
+                if current_term:
+                    row["term"] = current_term
                 partial["in_progress"].append(row)
-            else:
-                partial["completed"].append(row)
+                extracted += 1
+            continue
         elif kind == "transfer":
             ap = AP_LINE.match(line)
             if ap:

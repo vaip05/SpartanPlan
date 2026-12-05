@@ -121,19 +121,28 @@ function escapeHtml(value) {
     .replaceAll(">", "&gt;");
 }
 
+async function readAsBase64(file) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result).split(",")[1] || "");
+    reader.onerror = () => reject(reader.error);
+    reader.readAsDataURL(file);
+  });
+}
+
 async function readFiles(fileList) {
   const documents = [];
   for (const file of fileList) {
-    if ((file.type || "").startsWith("image/")) {
-      const b64 = await new Promise((resolve, reject) => {
-        const reader = new FileReader();
-        reader.onload = () => resolve(String(reader.result).split(",")[1] || "");
-        reader.onerror = () => reject(reader.error);
-        reader.readAsDataURL(file);
+    const mime = file.type || "";
+    const isPdf = mime === "application/pdf" || file.name.toLowerCase().endsWith(".pdf");
+    if (mime.startsWith("image/") || isPdf) {
+      documents.push({
+        name: file.name,
+        mime: isPdf ? "application/pdf" : mime,
+        b64: await readAsBase64(file),
       });
-      documents.push({ name: file.name, mime: file.type, b64 });
     } else {
-      documents.push({ name: file.name, mime: file.type || "text/plain", text: await file.text() });
+      documents.push({ name: file.name, mime: mime || "text/plain", text: await file.text() });
     }
   }
   return documents;
@@ -327,13 +336,19 @@ function renderRequirements(session) {
     .map((row) => `<li><strong>${escapeHtml(row.course_id)}</strong> ${escapeHtml(row.grade || "")} · ${escapeHtml(row.evidence_source || "")}</li>`)
     .join("");
   const courses = session.catalog?.courses || [];
+  // Polling re-renders this panel; keep any toggles the student already opened.
+  const openCourses = new Set(
+    [...$("evidence").querySelectorAll("details[open]")].map((node) => node.dataset.courseId).filter(Boolean),
+  );
   $("evidence").innerHTML = courses
     .map((course) => {
+      const courseId = escapeHtml(course.course_id);
+      const opened = openCourses.has(course.course_id) || course.missing_from_catalog ? " open" : "";
       if (course.missing_from_catalog) {
-        return `<details open><summary>${escapeHtml(course.course_id)} · not in the catalog</summary><p>${escapeHtml(course.note || "")}</p></details>`;
+        return `<details data-course-id="${courseId}"${opened}><summary>${courseId} · not in the catalog</summary><p>${escapeHtml(course.note || "")}</p></details>`;
       }
-      return `<details>
-        <summary>${escapeHtml(course.course_id)} · ${escapeHtml(course.title)} · ${course.units} units</summary>
+      return `<details data-course-id="${courseId}"${opened}>
+        <summary>${courseId} · ${escapeHtml(course.title)} · ${course.units} units</summary>
         <p>${escapeHtml(course.description)}</p>
         <p><strong>Prereqs:</strong> ${escapeHtml(course.prerequisite_text)}</p>
         <p><strong>Coreqs:</strong> ${escapeHtml(course.corequisite_text)}</p>
@@ -521,6 +536,34 @@ function openApproval(session) {
   if (!dialog.open) dialog.showModal();
 }
 
+function clearSession() {
+  state.sessionId = "";
+  state.session = null;
+  state.uploads = [];
+  state.lastPhase = "";
+  state.lastConfirm = "";
+  state.chatSeen = 0;
+  localStorage.removeItem("spartanplan.session");
+  const files = $("files");
+  if (files) files.value = "";
+  $("file-note").textContent = "No files. Demo uses the sample exports.";
+  $("session-label").textContent = "No session yet";
+  $("phase-label").textContent = "Waiting for documents";
+  $("roster").innerHTML = "";
+  $("timeline").innerHTML = "";
+  $("req-summary").textContent = "Audit shows up after the documents are read.";
+  $("flags").innerHTML = "";
+  $("remaining").innerHTML = "";
+  $("satisfied").innerHTML = "";
+  $("evidence").innerHTML = `<p class="empty">Catalog shows up after search.</p>`;
+  $("schedules").innerHTML = `<p class="empty">Schedules show up after planning.</p>`;
+  $("rejections").innerHTML = "";
+  $("cart").innerHTML = `<p class="empty">Cart is empty. Pick a schedule first.</p>`;
+  syncChatBadge(null);
+  showError("");
+  showTab("plan");
+}
+
 async function refresh() {
   if (!state.sessionId) return;
   try {
@@ -528,8 +571,7 @@ async function refresh() {
     render(payload.session);
   } catch (error) {
     if (String(error.message).includes("Unknown session")) {
-      state.sessionId = "";
-      localStorage.removeItem("spartanplan.session");
+      clearSession();
     }
   }
 }
@@ -626,6 +668,10 @@ $("run-mode").addEventListener("change", () => {
   $("mode-note-text").textContent = $("run-mode").value === "browser"
     ? "After you approve, Chrome opens MySJSU. You log in. It opens the enrollment shopping cart and selects the semester you chose. Finish Enrolling is never clicked."
     : "Demo cart only. MySJSU is not contacted.";
+});
+
+$("new-session").addEventListener("click", () => {
+  clearSession();
 });
 
 $("chat-toggle").addEventListener("click", () => {

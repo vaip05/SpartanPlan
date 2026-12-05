@@ -58,6 +58,19 @@ svg {
 .top-side { display: flex; align-items: center; gap: 1.1rem; }
 .top-meta { text-align: right; min-width: 12rem; }
 .top-meta p { color: #d9e2ee; }
+.session-reset {
+  border: 1px solid rgba(247, 241, 230, 0.35);
+  background: transparent;
+  color: #f7f1e6;
+  border-radius: 999px;
+  padding: 0.5rem 0.95rem;
+  font: inherit;
+  cursor: pointer;
+}
+.session-reset:hover {
+  border-color: var(--gold);
+  color: var(--gold);
+}
 
 .chat-wrap { position: relative; }
 .chat-toggle {

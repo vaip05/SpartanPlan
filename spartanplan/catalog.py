@@ -171,8 +171,12 @@ def _build_courses() -> dict[str, dict]:
             "major_support",
             "Upper division",
         ),
+        _course("MATH 39", "Linear Algebra I", 3, "Matrices, vector spaces, and linear transformations used across data science coursework.", ["MATH 31"], "preparation", "Lower division"),
+        _course("CS 131", "Processing Big Data", 3, "Data pipelines, storage, and computation patterns for large datasets.", ["CS 146"], "major_core", "Upper division"),
         _course("CS 156", "Introduction to Artificial Intelligence", 3, "Search, uncertainty, and learning at an introductory upper-division level.", ["CS 146"], "elective", "Upper division"),
+        _course("CS 157C", "NoSQL Database Systems", 3, "Document and key-value stores, and when non-relational models fit better than SQL.", ["CS 157A"], "major_core", "Upper division"),
         _course("CS 166", "Information Security", 3, "Threats, cryptography at a practical level, and how systems fail.", ["CS 146"], "elective", "Upper division"),
+        _course("CS 171", "Introduction to Machine Learning", 3, "Supervised and unsupervised learning methods with evaluation practice.", ["CS 146", "MATH 161A"], "major_core", "Upper division"),
         _course("CS 174", "Server-side Web Programming", 3, "Building web applications on the server, including persistence and authentication.", ["CS 151"], "elective", "Upper division"),
         _course("PHIL 186", "Professional and Business Ethics", 3, "Ethical problems in professional practice.", ["ENGL 1B"], "ge", "Upper division", ge_category="SJSU Studies Area V"),
     ]
@@ -265,6 +269,17 @@ SECTIONS = [
     _sec("28701", "CS 154", "01", days=["Tue", "Thu"], start="15:30", end="16:45", instructor="Ferreira", seats_open=12),
     _sec("28801", "CS 157A", "01", days=["Mon", "Wed"], start="16:00", end="17:15", instructor="Gupta", location="MacQuarrie Hall 422", seats_open=14),
     _sec("28901", "CS 160", "01", days=["Tue", "Thu"], start="09:30", end="10:45", instructor="Haddad", seats_open=11),
+    _sec("29001", "CS 166", "01", days=["Mon", "Wed"], start="10:30", end="11:45", instructor="Ferreira", location="MacQuarrie Hall 225", seats_open=18),
+    _sec("29002", "CS 166", "02", days=["Tue", "Thu"], start="13:00", end="14:15", instructor="Gupta", location="Duncan Hall 208", seats_open=14),
+    _sec("29003", "CS 166", "03", instructor="Ferreira", location="Online", mode="online", seats_open=28),
+    _sec("29101", "CS 154", "02", days=["Mon", "Wed"], start="15:30", end="16:45", instructor="Cho", seats_open=16),
+    _sec("29102", "CS 154", "03", days=["Tue", "Thu"], start="11:00", end="12:15", instructor="Ferreira", seats_open=12),
+    _sec("29201", "MATH 32", "01", days=["Mon", "Wed"], start="12:00", end="13:15", instructor="Nguyen", location="Dudley Moorhead Hall 164", seats_open=22),
+    _sec("29202", "MATH 32", "02", days=["Tue", "Thu"], start="14:00", end="15:15", instructor="Alvarez", location="Dudley Moorhead Hall 229", seats_open=15),
+    _sec("29203", "MATH 32", "03", instructor="Nguyen", location="Online", mode="online", seats_open=40),
+    _sec("29301", "ENGL 1B", "01", days=["Mon", "Wed"], start="13:30", end="14:45", instructor="Santos", location="Clark Hall 226", seats_open=18),
+    _sec("29302", "ENGL 1B", "02", days=["Tue", "Thu"], start="10:30", end="11:45", instructor="Okonkwo", location="Clark Hall 102", seats_open=12),
+    _sec("29303", "ENGL 1B", "03", instructor="Santos", location="Online", mode="online", seats_open=30),
 ]
 
 

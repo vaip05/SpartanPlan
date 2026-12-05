@@ -88,6 +88,16 @@ def pick(rows: list[dict], first: str, last: str) -> dict | None:
     }
 
 
+def _ssl_context():
+    try:
+        import certifi
+        import ssl
+
+        return ssl.create_default_context(cafile=certifi.where())
+    except Exception:
+        return None
+
+
 def _search(last: str) -> list[dict]:
     payload = json.dumps({"query": _QUERY, "variables": {"text": last, "schoolID": SCHOOL_ID}}).encode()
     request = urllib.request.Request(
@@ -99,7 +109,11 @@ def _search(last: str) -> list[dict]:
             "User-Agent": "Mozilla/5.0",
         },
     )
-    with urllib.request.urlopen(request, timeout=8) as response:
+    kwargs = {"timeout": 8}
+    context = _ssl_context()
+    if context is not None:
+        kwargs["context"] = context
+    with urllib.request.urlopen(request, **kwargs) as response:
         body = json.loads(response.read().decode())
     edges = (((body.get("data") or {}).get("newSearch") or {}).get("teachers") or {}).get("edges") or []
     return [edge.get("node") or {} for edge in edges]

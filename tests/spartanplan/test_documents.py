@@ -1,6 +1,10 @@
+import base64
 import unittest
+from pathlib import Path
 
+from spartanplan.audit import audit_degree
 from spartanplan.catalog import reset_overrides
+from spartanplan.config import SAMPLES
 from spartanplan.documents import load_sample_documents, read_documents
 
 
@@ -39,3 +43,32 @@ class DocumentParsingTests(unittest.TestCase):
 
         self.assertFalse(facts["ok"])
         self.assertTrue(facts["unreadable"])
+
+    def test_unofficial_transcript_pdf_parses_and_audits_data_science(self):
+        path = Path(SAMPLES) / "SpartanPlan_Demo_Transcript_With_Major.pdf"
+        facts = read_documents(
+            {
+                "documents": [
+                    {
+                        "name": path.name,
+                        "mime": "application/pdf",
+                        "b64": base64.b64encode(path.read_bytes()).decode("ascii"),
+                    }
+                ]
+            }
+        )
+
+        self.assertTrue(facts["ok"])
+        self.assertEqual(facts["student_name"], "Alex Morgan")
+        self.assertEqual(facts["major"], "BS Data Science")
+        self.assertIn("CS 46A", facts["cs_completed"])
+        self.assertIn("CS 146", facts["cs_completed"])
+        self.assertEqual(
+            {row["course_id"] for row in facts["in_progress"]},
+            {"CS 100W", "CS 157C", "CS 171"},
+        )
+
+        audit = audit_degree({"facts": facts})
+        self.assertTrue(audit["ok"])
+        remaining = {row["course_id"] for row in audit["remaining"]}
+        self.assertEqual(remaining, {"CS 151", "CS 154", "CS 166", "ENGL 1B", "MATH 32"})

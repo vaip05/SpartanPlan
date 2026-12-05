@@ -1,11 +1,11 @@
-"""Map parsed coursework onto the BS Computer Science requirement list."""
+"""Map parsed coursework onto BS Computer Science or Data Science requirement lists."""
 
 from spartanplan.catalog import COURSES, course_sort_key, get_course
 
 PASSING = {"A", "A-", "B+", "B", "B-", "C+", "C", "C-", "CR", "P", "AP", "T", "TR", "S"}
 
 # Concrete requirements only. The elective block is ambiguous on purpose.
-REQUIREMENTS = [
+CS_REQUIREMENTS = [
     ("CS 46A", "preparation"),
     ("CS 46B", "preparation"),
     ("CS 47", "preparation"),
@@ -30,6 +30,32 @@ REQUIREMENTS = [
     ("MATH 161A", "major_support"),
 ]
 
+# Demo Data Science map aligned to the unofficial transcript fixture.
+DS_REQUIREMENTS = [
+    ("CS 46A", "preparation"),
+    ("CS 46B", "preparation"),
+    ("MATH 30", "preparation"),
+    ("MATH 31", "preparation"),
+    ("MATH 32", "preparation"),
+    ("MATH 39", "preparation"),
+    ("MATH 42", "preparation"),
+    ("ENGL 1A", "preparation"),
+    ("ENGL 1B", "preparation"),
+    ("CS 146", "major_core"),
+    ("CS 131", "major_core"),
+    ("CS 157A", "major_core"),
+    ("CS 156", "major_core"),
+    ("CS 171", "major_core"),
+    ("CS 157C", "major_core"),
+    ("CS 151", "major_core"),
+    ("CS 154", "major_core"),
+    ("CS 166", "major_core"),
+    ("CS 100W", "writing"),
+    ("MATH 161A", "major_support"),
+]
+
+REQUIREMENTS = CS_REQUIREMENTS
+
 ELECTIVE = {
     "requirement_id": "ud-elective",
     "name": "Upper-division CS electives",
@@ -38,6 +64,13 @@ ELECTIVE = {
     "detail": "Choose 6 units from CS 156, CS 166, CS 174, or CS 185C. Advisor approval may be required.",
     "confidence": 0.4,
     "source": "SpartanPlan CS requirement map",
+}
+
+DS_ELECTIVE = {
+    **ELECTIVE,
+    "name": "Upper-division Data Science electives",
+    "detail": "Choose remaining upper-division electives with advisor approval. CS 166 is a common option when open.",
+    "source": "SpartanPlan Data Science requirement map",
 }
 
 PRIORITY = {"major_core": 1, "writing": 1, "major_support": 2, "preparation": 5, "ge": 6}
@@ -56,11 +89,23 @@ def _index(rows: list[dict]) -> dict[str, dict]:
     return found
 
 
-def supported_major(major: str | None) -> bool:
+def major_kind(major: str | None) -> str | None:
     if not major:
-        return False
+        return None
     text = major.lower()
-    return "computer science" in text
+    if "computer science" in text:
+        return "cs"
+    if "data science" in text:
+        return "ds"
+    return None
+
+
+def supported_major(major: str | None) -> bool:
+    return major_kind(major) is not None
+
+
+def requirements_for(major: str | None) -> list[tuple[str, str]]:
+    return DS_REQUIREMENTS if major_kind(major) == "ds" else CS_REQUIREMENTS
 
 
 def audit_degree(payload: dict) -> dict:
@@ -69,9 +114,10 @@ def audit_degree(payload: dict) -> dict:
         return {"ok": False, "error": "There is no readable coursework to audit.", "confidence": 0}
 
     major = facts.get("major")
-    if facts.get("major_conflict") or not supported_major(major):
-        detail = "The major is missing or is not the BS Computer Science map I have."
-        if major and not supported_major(major):
+    kind = major_kind(major)
+    if facts.get("major_conflict") or not kind:
+        detail = "The major is missing or is not a requirement map I have (Computer Science or Data Science)."
+        if major and not kind:
             detail = f"I don't have a requirement map for {major}, so I didn't guess which courses remain."
         return {
             "ok": False,
@@ -86,12 +132,15 @@ def audit_degree(payload: dict) -> dict:
             "disagreements": [],
         }
 
+    reqs = requirements_for(major)
+    map_label = "Data Science" if kind == "ds" else "CS"
+    elective = DS_ELECTIVE if kind == "ds" else ELECTIVE
     completed = _index(list(facts.get("completed") or []) + list(facts.get("transfer") or []) + list(facts.get("ap_credits") or []))
     in_progress = _index(facts.get("in_progress") or [])
     satisfied = []
     remaining = []
     in_progress_reqs = []
-    for course_id, category in REQUIREMENTS:
+    for course_id, category in reqs:
         course = get_course(course_id)
         if course is None:
             remaining.append(
@@ -150,11 +199,11 @@ def audit_degree(payload: dict) -> dict:
                 {
                     "detail": f"The requirement map still has {', '.join(omitted)}, which the uploaded audit did not list. They stay flagged rather than dropped.",
                     "confidence": 0.6,
-                    "source": "SpartanPlan CS requirement map",
+                    "source": f"SpartanPlan {map_label} requirement map",
                 }
             )
 
-    known_ids = {course_id for course_id, _category in REQUIREMENTS}
+    known_ids = {course_id for course_id, _category in reqs}
     unmapped = []
     for row in list(facts.get("completed") or []) + list(facts.get("transfer") or []):
         if row["course_id"] not in known_ids:
@@ -165,16 +214,16 @@ def audit_degree(payload: dict) -> dict:
                     "units": row.get("units"),
                     "grade": row.get("grade"),
                     "source": row.get("source"),
-                    "note": "Not on the CS core list. Kept as other coursework, not applied to a guessed requirement.",
+                    "note": f"Not on the {map_label} core list. Kept as other coursework, not applied to a guessed requirement.",
                 }
             )
 
     ambiguous = []
     stated_ambiguous = facts.get("ambiguous_stated") or []
     if stated_ambiguous or True:
-        detail = stated_ambiguous[0]["detail"] if stated_ambiguous else ELECTIVE["detail"]
-        source = stated_ambiguous[0]["source"] if stated_ambiguous else ELECTIVE["source"]
-        ambiguous.append({**ELECTIVE, "detail": detail, "source": source, "confidence": 0.42})
+        detail = stated_ambiguous[0]["detail"] if stated_ambiguous else elective["detail"]
+        source = stated_ambiguous[0]["source"] if stated_ambiguous else elective["source"]
+        ambiguous.append({**elective, "detail": detail, "source": source, "confidence": 0.42})
 
     satisfied.sort(key=lambda row: course_sort_key(row["course_id"]))
     remaining.sort(key=lambda row: course_sort_key(row["course_id"]))
@@ -202,7 +251,7 @@ def audit_degree(payload: dict) -> dict:
         "disagreements": disagreements,
         "unclear": facts.get("unclear") or [],
         "roadmap": facts.get("roadmap") or [],
-        "source": "SpartanPlan CS requirement map checked against the uploaded documents",
+        "source": f"SpartanPlan {map_label} requirement map checked against the uploaded documents",
     }
 
 
