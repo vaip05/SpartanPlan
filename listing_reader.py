@@ -12,24 +12,86 @@ Craigslist, OfferUp, eBay local, Mercari, Nextdoor, and similar) and extract fac
 Only report what is visible in the screenshot. Never guess a value that is not shown; use null.
 Reply with a single JSON object and nothing else."""
 
-USER_PROMPT = """Extract this JSON from the screenshot:
-{
-  "is_listing": true if this is a screenshot of a single item listing, else false,
-  "platform": "facebook_marketplace" | "craigslist" | "offerup" | "mercari" | "ebay" | "nextdoor" | "other" | null,
-  "title": listing title as written,
-  "asking_price": number only, no currency symbol (e.g. 1200), or null,
-  "currency": ISO code such as "USD", or null,
-  "price_negotiable": true if it says OBO / negotiable / make an offer, false if it says firm, else null,
-  "condition_claimed": condition exactly as the seller states it (e.g. "Used - Like New"), or null,
-  "location_text": city/neighborhood/distance as shown, or null,
-  "posted_ago": when it was listed as shown (e.g. "3 days ago"), or null,
-  "seller_name": seller display name, or null,
-  "description": the seller's description text, or null,
-  "details": list of model numbers, sizes, dimensions, or specs stated in the text,
-  "photo_count": number of listing photos the screenshot indicates (e.g. from "1/6" or thumbnails), or null,
-  "missing_info": list of important facts a buyer would want that the listing does not state
-}
+USER_PROMPT = """Read this one listing screenshot and fill in the schema.
+Copy only what is visible. Use null for anything the screenshot does not show.
+Keep the description to the text actually on screen, at most a short paragraph.
 Buyer's note (may be empty): """
+
+LISTING_RESPONSE_FORMAT = {
+    "type": "json_schema",
+    "json_schema": {
+        "name": "listing_facts",
+        "strict": True,
+        "schema": {
+            "type": "object",
+            "additionalProperties": False,
+            "properties": {
+                "is_listing": {
+                    "type": "boolean",
+                    "description": "True when the image is a screenshot of a single item listing.",
+                },
+                "platform": {
+                    "type": ["string", "null"],
+                    "description": "facebook_marketplace, craigslist, offerup, mercari, ebay, nextdoor, or other.",
+                },
+                "title": {"type": ["string", "null"], "description": "Listing title as written."},
+                "asking_price": {
+                    "type": ["number", "null"],
+                    "description": "Asking price as a number, with no currency symbol.",
+                },
+                "currency": {"type": ["string", "null"], "description": "ISO currency code, such as USD."},
+                "price_negotiable": {
+                    "type": ["boolean", "null"],
+                    "description": "True for OBO or negotiable, false for firm, null if unstated.",
+                },
+                "condition_claimed": {
+                    "type": ["string", "null"],
+                    "description": "Condition exactly as the seller states it.",
+                },
+                "location_text": {
+                    "type": ["string", "null"],
+                    "description": "City, neighborhood, or distance as shown.",
+                },
+                "posted_ago": {"type": ["string", "null"], "description": "When it was listed, as shown."},
+                "seller_name": {"type": ["string", "null"]},
+                "description": {
+                    "type": ["string", "null"],
+                    "description": "Seller description visible in the screenshot, at most a short paragraph.",
+                },
+                "details": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": "Model numbers, sizes, dimensions, or specs stated in the text.",
+                },
+                "photo_count": {
+                    "type": ["integer", "null"],
+                    "description": "How many listing photos the screenshot indicates, such as from 1/6.",
+                },
+                "missing_info": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": "Important facts a buyer would want that the listing does not state.",
+                },
+            },
+            "required": [
+                "is_listing",
+                "platform",
+                "title",
+                "asking_price",
+                "currency",
+                "price_negotiable",
+                "condition_claimed",
+                "location_text",
+                "posted_ago",
+                "seller_name",
+                "description",
+                "details",
+                "photo_count",
+                "missing_info",
+            ],
+        },
+    },
+}
 
 LISTING_FIELDS = {
     "platform",
@@ -76,7 +138,12 @@ def to_facts(request_id: str, data: dict) -> ListingFacts:
 async def read_listing(ctx: Context, sender: str, req: ListingRequest):
     try:
         data = await asyncio.to_thread(
-            vision_json, SYSTEM_PROMPT, USER_PROMPT + req.user_note, req.image_b64, req.mime_type
+            vision_json,
+            SYSTEM_PROMPT,
+            USER_PROMPT + req.user_note,
+            req.image_b64,
+            req.mime_type,
+            LISTING_RESPONSE_FORMAT,
         )
         facts = to_facts(req.request_id, data)
     except Exception as e:

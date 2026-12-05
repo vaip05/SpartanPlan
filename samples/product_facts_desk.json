@@ -1,0 +1,17 @@
+{
+  "request_id": "9502173b-31ee-4250-97bc-15e8263dec27",
+  "ok": true,
+  "error": null,
+  "brand": "Autonomous",
+  "model": "SmartDesk Pro",
+  "variant": "Dual motor frame; desktop size and color not fully visible (likely a dark/grey top)",
+  "product_name": "Autonomous SmartDesk Pro dual-motor standing desk (approx. 55\u201360\u2033 top variant, size cut off in title)",
+  "confidence": 0.9,
+  "photo_origin": "unknown",
+  "photo_origin_reason": "The image is a simple, clean studio-style render of the desk on a plain background, which could be a stock/catalog image, but resolution and detail are too low to confirm whether it was taken by the seller.",
+  "identifying_details": [
+    "Listing title explicitly names Autonomous SmartDesk Pro standing desk",
+    "Description confirms dual-motor standing desk, matching SmartDesk Pro spec",
+    "Photo shows a generic electric standing desk with flat top and dual T-legs, consistent with the SmartDesk Pro frame"
+  ]
+}

@@ -11,8 +11,11 @@ TEXT_MODEL = os.getenv("TEXT_MODEL", "asi1")
 
 COORDINATOR_SEED = os.environ["COORDINATOR_SEED"]
 LISTING_READER_SEED = os.environ["LISTING_READER_SEED"]
+PRODUCT_READER_SEED = os.getenv("PRODUCT_READER_SEED", "beforeyougo-product-reader-dev")
+PRICE_CHECKER_SEED = os.getenv("PRICE_CHECKER_SEED", "beforeyougo-price-checker-dev")
 BUREAU_PORT = int(os.getenv("BUREAU_PORT", "8001"))
 USE_MAILBOX = os.getenv("USE_MAILBOX", "true").lower() == "true"
 
-# How long the coordinator waits on a specialist before telling the user it failed.
-SPECIALIST_TIMEOUT_SECONDS = 60
+# How long each pipeline stage (listing / product / price) may take before the
+# coordinator tells the user it failed. Timer resets when a stage completes.
+SPECIALIST_TIMEOUT_SECONDS = 120
