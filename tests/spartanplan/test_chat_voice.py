@@ -1,6 +1,7 @@
+import json
 import unittest
 
-from spartanplan.chat_voice import format_schedule_options, render_chat
+from spartanplan.chat_voice import format_schedule_options, render_chat, schedule_card_metadata
 from spartanplan.intents import interpret
 
 
@@ -131,6 +132,7 @@ class ChatVoiceTests(unittest.TestCase):
         self.assertEqual(interpret("Have any potential classes filled?")["intent"], "monitor")
         self.assertEqual(interpret("show me the options")["intent"], "schedules")
         self.assertEqual(interpret("what are my options")["intent"], "schedules")
+        self.assertEqual(interpret("@spartanplan Generate schedules for this")["intent"], "schedules")
         text = format_schedule_options(
             [{"rank": 1, "title": "Best match", "units": 15, "campus_days": ["Mon"], "meetings": [_meeting()]}],
             "Fall 2026",
@@ -140,6 +142,17 @@ class ChatVoiceTests(unittest.TestCase):
         self.assertIn("LAB", text)
         self.assertIn("Say select 1", text)
         self.assertNotIn("Choose this one", text)
+        card = schedule_card_metadata(
+            [
+                {"rank": 1, "title": "Best match"},
+                {"rank": 2, "title": "Later start"},
+                {"rank": 3, "title": "Another valid set"},
+            ]
+        )
+        payload = json.loads(card["card_payload"])
+        labels = [child["label"] for child in payload["root"]["children"]]
+        self.assertEqual(labels, ["Select 1", "Select 2", "Select 3"])
+        self.assertEqual(payload["root"]["children"][2]["action"]["selection"], {"action": "select", "rank": 3})
 
 
 if __name__ == "__main__":

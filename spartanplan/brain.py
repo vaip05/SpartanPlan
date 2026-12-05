@@ -881,10 +881,12 @@ def _explain_top(state: dict) -> str | None:
 
 
 def _schedule_answer(state: dict) -> str:
-    from spartanplan.chat_voice import format_schedule_options
+    from spartanplan.chat_voice import format_plan_reply, format_schedule_options
 
+    if state.get("schedules"):
+        return format_plan_reply(state)
     term = (state.get("preferences") or {}).get("term")
-    return format_schedule_options(state.get("schedules") or [], term)
+    return format_schedule_options([], term)
 
 
 def _friday(state: dict) -> list[dict]:

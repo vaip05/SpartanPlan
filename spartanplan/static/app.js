@@ -18,7 +18,10 @@ const state = {
   lastPhase: "",
   lastConfirm: "",
   chatSeen: null,
+  pinChat: false,
 };
+
+let timelineMarkup = "";
 
 const $ = (id) => document.getElementById(id);
 
@@ -297,7 +300,7 @@ function renderTimeline(session) {
   $("chat-status").textContent = stillWorking ? working.text : "Ready";
   $("chat-toggle").classList.toggle("is-working", Boolean(stillWorking));
   const visible = items.filter((item) => item.status !== "working");
-  $("timeline").innerHTML = visible
+  const html = visible
     .map((item) => {
       const mine = item.agent === "You" || item.status === "user";
       return `<li class="bubble ${mine ? "mine" : ""} ${escapeHtml(item.status || "")}">
@@ -307,7 +310,18 @@ function renderTimeline(session) {
     })
     .join("") || `<li class="empty">Ask what's left, why a course was dropped, or for a swap.</li>`;
   const node = $("timeline");
-  node.scrollTop = node.scrollHeight;
+  if (html === timelineMarkup) {
+    if (state.pinChat) node.scrollTop = node.scrollHeight;
+    state.pinChat = false;
+    return;
+  }
+  const nearBottom = node.scrollHeight - node.scrollTop - node.clientHeight < 48;
+  const stick = state.pinChat || nearBottom;
+  const savedTop = node.scrollTop;
+  timelineMarkup = html;
+  node.innerHTML = html;
+  node.scrollTop = stick ? node.scrollHeight : savedTop;
+  state.pinChat = false;
 }
 
 function renderRequirements(session) {
@@ -439,7 +453,6 @@ function renderCart(session) {
       (meeting) => `<div class="meeting">
         <strong>${escapeHtml(meeting.course_id)} ${escapeHtml(meeting.section)} · ${escapeHtml(meeting.component)}</strong>
         <span>${escapeHtml(meeting.class_number)} · ${escapeHtml(when(meeting))} · ${escapeHtml(meeting.instructor)} ${rmpLinks(meeting.instructor)}</span>
-        <div><button type="button" data-close="${escapeHtml(meeting.class_number)}">Fill this section</button></div>
       </div>`,
     )
     .join("");
@@ -543,6 +556,8 @@ function clearSession() {
   state.lastPhase = "";
   state.lastConfirm = "";
   state.chatSeen = 0;
+  state.pinChat = false;
+  timelineMarkup = "";
   localStorage.removeItem("spartanplan.session");
   const files = $("files");
   if (files) files.value = "";
@@ -626,13 +641,9 @@ $("plan-upload").addEventListener("click", async () => {
 
 document.body.addEventListener("click", async (event) => {
   const select = event.target.closest("[data-select]");
-  const close = event.target.closest("[data-close]");
   if (select) {
     state.lastConfirm = "";
     await post("/api/select", { schedule_id: select.dataset.select });
-  } else if (close) {
-    await post("/api/simulate", { class_number: close.dataset.close });
-    showTab("cart");
   } else if (event.target.id === "recheck") {
     await post("/api/monitor", {});
   } else if (event.target.id === "restore") {
@@ -661,6 +672,7 @@ $("ask").addEventListener("submit", async (event) => {
   const text = $("question").value.trim();
   if (!text || !state.sessionId) return;
   $("question").value = "";
+  state.pinChat = true;
   await post("/api/message", { text });
 });
 

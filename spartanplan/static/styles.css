@@ -155,6 +155,8 @@ svg {
 .dot.error { background: #e07a7a; }
 .timeline {
   overflow: auto;
+  overflow-anchor: none;
+  overscroll-behavior: contain;
   flex: 1;
   min-height: 0;
   display: flex;

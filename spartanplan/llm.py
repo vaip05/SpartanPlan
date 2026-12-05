@@ -123,6 +123,8 @@ def answer_question(question: str, context: dict) -> str | None:
     raw = _complete(
         "You are SpartanPlan, talking with one SJSU student about their course plan. "
         "Answer the question they actually asked, in a few plain sentences. "
+        "If you mention more than one schedule, use the same markdown tables the planner uses, "
+        "with a blank line between schedules. Do not run the courses together in one paragraph. "
         "Use the session facts. If a fact is not there, say you don't have it. "
         "Do not invent class numbers, seats, or grades. "
         "Never say the student is enrolled. Never say Finish Enrolling was clicked. "
@@ -133,8 +135,15 @@ def answer_question(question: str, context: dict) -> str | None:
     )
     if not raw:
         return None
-    text = " ".join(raw.split())
-    return text[:1200] if text else None
+    text = raw.replace("\r\n", "\n").strip()
+    if len(text) <= 4000:
+        return text or None
+    cut = text.rfind("\n\n", 0, 4000)
+    if cut < 500:
+        cut = text.rfind("\n", 0, 4000)
+    if cut < 500:
+        cut = 4000
+    return text[:cut].rstrip()
 
 
 def explain_schedule(schedule: dict, prefs: dict) -> str | None:

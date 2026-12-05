@@ -224,6 +224,41 @@ class RoutingTests(unittest.TestCase):
         self.assertEqual(state["phase"], "confirm")
         self.assertIsNone(state["explicit_approval"])
 
+    def test_generate_schedules_stays_in_the_formatted_plan(self):
+        state = new_session("chat")
+        state["student_name"] = "Maya Chen"
+        state["preferences"] = self._demo_preferences()
+        state["schedules"] = [
+            {
+                "rank": 1,
+                "title": "Best match for your preferences",
+                "units": 15,
+                "campus_days": ["Mon", "Wed"],
+                "friday_off": True,
+                "meetings": [
+                    {
+                        "course_id": "CS 146",
+                        "component": "LEC",
+                        "section": "01",
+                        "class_number": "29688",
+                        "days": ["Mon", "Wed"],
+                        "start": "15:00",
+                        "end": "16:15",
+                        "instructor": "Preethi Natarajan",
+                        "seats_open": 1,
+                        "status": "open",
+                    }
+                ],
+            }
+        ]
+        with patch("spartanplan.llm.answer_question") as asked:
+            drive(state, {"type": "user", "text": "@spartanplan Generate schedules for this"})
+        asked.assert_not_called()
+        self.assertIn("Rank 1. Best match for your preferences", state["last_answer"])
+        self.assertIn("| CS 146 | LEC | 01 | 29688 |", state["last_answer"])
+        self.assertIn("\n", state["last_answer"])
+        self.assertNotIn("the planner has generated", state["last_answer"])
+
     def test_an_open_question_is_answered_by_the_model(self):
         state = new_session("chat")
         with patch("spartanplan.llm.answer_question", return_value="Campus is open until 10.") as asked:

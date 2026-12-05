@@ -58,7 +58,14 @@ def _selection(text: str) -> dict | None:
         data = json.loads(raw)
     except json.JSONDecodeError:
         return None
-    if not isinstance(data, dict) or data.get("action") != "select":
+    if not isinstance(data, dict):
+        return None
+    action = data.get("action")
+    if action == "approve":
+        return {"type": "approve"}
+    if action == "cancel":
+        return {"type": "cancel"}
+    if action != "select":
         return None
     try:
         rank = int(data.get("rank"))
@@ -67,6 +74,16 @@ def _selection(text: str) -> dict | None:
     if rank < 1:
         return None
     return {"type": "select", "rank": rank}
+
+
+def preferences_for(text: str) -> tuple[dict, str]:
+    """Preferences and cart mode for a caption that may not be `plan demo`."""
+    cleaned = _clean(text)
+    mode = "mock" if re.search(r"\bmock\b", cleaned) else "browser"
+    command = parse_chat_command(text)
+    if command["type"] == "plan":
+        return command["preferences"], command["mode"]
+    return _preferences(cleaned), mode
 
 
 def parse_chat_command(text: str) -> dict:

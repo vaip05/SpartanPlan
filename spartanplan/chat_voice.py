@@ -1,5 +1,6 @@
 """Turn internal timeline lines into the sentences ASI:One should say."""
 
+import json
 import re
 
 _SKIPPED = re.compile(r"^Skipped (.+)\.$")
@@ -231,6 +232,66 @@ def format_schedule_options(schedules: list | None, term: str | None = None) -> 
         choices = ", ".join(f"select {index}" for index in range(1, count + 1))
         blocks.append(f"Say {choices}. Then say approve and I'll open the shopping cart.")
     return "\n\n".join(blocks)
+
+
+def _card_metadata(payload: dict) -> dict[str, str] | None:
+    encoded = json.dumps(payload, separators=(",", ":"))
+    if len(encoded) > 60_000:
+        return None
+    return {
+        "card_protocol_version": "1",
+        "requires_card_interaction": "true",
+        "card_kind": "custom",
+        "card_payload": encoded,
+    }
+
+
+def schedule_card_metadata(schedules: list | None) -> dict[str, str] | None:
+    """Select buttons ASI:One draws under the schedule message."""
+    children = []
+    for schedule in schedules or []:
+        try:
+            rank = int(schedule.get("rank"))
+        except (TypeError, ValueError):
+            continue
+        if rank < 1:
+            continue
+        children.append(
+            {
+                "type": "button",
+                "label": f"Select {rank}",
+                "primary": rank == 1,
+                "action": {"selection": {"action": "select", "rank": rank}},
+            }
+        )
+    if not children:
+        return None
+    return _card_metadata({"root": {"type": "group", "direction": "row", "gap": 8, "children": children}})
+
+
+def approval_card_metadata() -> dict[str, str]:
+    return _card_metadata(
+        {
+            "root": {
+                "type": "group",
+                "direction": "row",
+                "gap": 8,
+                "children": [
+                    {
+                        "type": "button",
+                        "label": "Approve",
+                        "primary": True,
+                        "action": {"selection": {"action": "approve"}},
+                    },
+                    {
+                        "type": "button",
+                        "label": "Cancel",
+                        "action": {"selection": {"action": "cancel"}},
+                    },
+                ],
+            }
+        }
+    )
 
 
 def format_confirmation(confirmation: dict | None) -> str:

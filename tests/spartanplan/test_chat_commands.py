@@ -29,6 +29,8 @@ class ChatCommandTests(unittest.TestCase):
         )
         self.assertEqual(parse_chat_command("The user picked rank 3"), {"type": "select", "rank": 3})
         self.assertEqual(parse_chat_command("pick rank 2"), {"type": "select", "rank": 2})
+        self.assertEqual(parse_chat_command('{"action": "approve"}'), {"type": "approve"})
+        self.assertEqual(parse_chat_command('{"action": "cancel"}'), {"type": "cancel"})
         self.assertEqual(parse_chat_command("approve"), {"type": "approve"})
         self.assertEqual(parse_chat_command("add to cart"), {"type": "approve"})
         self.assertEqual(parse_chat_command("cancel"), {"type": "cancel"})

@@ -46,7 +46,24 @@ def interpret(text: str) -> dict:
         return {"intent": "schedules", "course": course}
     if "option" in cleaned and any(word in cleaned for word in ("show", "see", "list", "what", "my")):
         return {"intent": "schedules", "course": course}
-    if "schedule" in cleaned and any(word in cleaned for word in ("show", "see", "list", "display", "what is", "what's", "my schedule")):
+    if "schedule" in cleaned and any(
+        word in cleaned
+        for word in (
+            "show",
+            "see",
+            "list",
+            "display",
+            "generate",
+            "build",
+            "make",
+            "create",
+            "give",
+            "what is",
+            "what's",
+            "my schedule",
+            "for this",
+        )
+    ):
         return {"intent": "schedules", "course": course}
     if cleaned in {"yes", "approve", "approved", "add them", "add to cart", "confirm"}:
         return {"intent": "approve", "course": course}

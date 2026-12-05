@@ -11,17 +11,21 @@ from uagents_core.contrib.protocols.chat import (
     ChatAcknowledgement,
     ChatMessage,
     EndSessionContent,
+    MetadataContent,
+    ResourceContent,
     StartSessionContent,
     TextContent,
     chat_protocol_spec,
 )
+from uagents_core.storage import ExternalStorage
 
 from spartanplan.agents.build import build_agent
 from spartanplan.agents.specialists import BY_TASK
+from spartanplan.attachments import describe_resource, document_from_bytes, read_chat_attachment, storage_url
 from spartanplan.brain import build_payload, new_session, reduce
 from spartanplan.bridge import drain
-from spartanplan.chat_commands import parse_chat_command, schedule_id_for_rank
-from spartanplan.chat_voice import render_chat
+from spartanplan.chat_commands import parse_chat_command, preferences_for, schedule_id_for_rank
+from spartanplan.chat_voice import approval_card_metadata, render_chat, schedule_card_metadata
 from spartanplan.config import (
     BUREAU_PORT,
     CART_TIMEOUT_SECONDS,
@@ -64,11 +68,21 @@ WELCOME = (
 )
 
 
-def text_message(text: str, done: bool = False) -> ChatMessage:
+def text_message(text: str, done: bool = False, metadata: dict[str, str] | None = None) -> ChatMessage:
     content: list = [TextContent(type="text", text=text)]
+    if metadata:
+        content.append(MetadataContent(metadata=metadata))
     if done:
         content.append(EndSessionContent(type="end-session"))
     return ChatMessage(timestamp=datetime.now(timezone.utc), msg_id=uuid4(), content=content)
+
+
+def attachment_metadata() -> ChatMessage:
+    return ChatMessage(
+        timestamp=datetime.now(timezone.utc),
+        msg_id=uuid4(),
+        content=[MetadataContent(metadata={"attachments": "true"})],
+    )
 
 
 async def _rank_before_reply(state: dict) -> None:
@@ -160,9 +174,14 @@ async def flush_chat(ctx: Context, session_id: str) -> None:
     spoken = render_chat(state, fresh)
     if not spoken:
         return
+    metadata = None
+    if "Say select" in spoken and state.get("schedules"):
+        metadata = schedule_card_metadata(state["schedules"])
+    elif "Say approve" in spoken:
+        metadata = approval_card_metadata()
     await ctx.send(
         state["chat_user"],
-        text_message(spoken, done=not state.get("pending_task")),
+        text_message(spoken, done=False if metadata else not state.get("pending_task"), metadata=metadata),
     )
 
 
@@ -285,6 +304,91 @@ async def on_result(ctx: Context, sender: str, msg: AgentResult):
     await perform(ctx, state, actions)
 
 
+def _resource_entries(msg: ChatMessage) -> list[dict]:
+    entries = []
+    for item in msg.content:
+        if not isinstance(item, ResourceContent):
+            continue
+        resources = item.resource if isinstance(item.resource, list) else [item.resource]
+        for resource in resources:
+            if resource is None:
+                continue
+            entries.append(
+                describe_resource(str(item.resource_id), getattr(resource, "uri", "") or "", dict(resource.metadata or {}))
+            )
+    return entries
+
+
+def _download_asset(ctx: Context, asset: str):
+    storage = ExternalStorage(identity=ctx.agent.identity, storage_url=storage_url())
+    return storage.download(asset)
+
+
+def documents_from_chat(ctx: Context, msg: ChatMessage) -> tuple[list[dict], str | None]:
+    """Download chat attachments. An error is set only when a file was attached and none could be read."""
+    entries = _resource_entries(msg)
+    if not entries:
+        return [], None
+    documents = []
+    failed = []
+    too_large = False
+    for entry in entries:
+        try:
+            raw, mime = read_chat_attachment(entry, lambda asset: _download_asset(ctx, asset))
+        except Exception:
+            log.exception("attachment download failed for %s", entry.get("name"))
+            raw, mime = None, entry.get("mime") or ""
+        document = document_from_bytes(entry["name"], mime, raw)
+        if document is None:
+            log.warning(
+                "attachment %s could not be read (mime=%s bytes=%s)",
+                entry.get("name"),
+                mime,
+                len(raw or b""),
+            )
+            pdfish = mime == "application/pdf" or str(entry.get("name") or "").lower().endswith(".pdf")
+            if raw and pdfish:
+                too_large = True
+            failed.append(entry["name"] or "that file")
+            continue
+        documents.append(document)
+    if documents:
+        return documents, None
+    names = ", ".join(failed) or "that file"
+    if too_large:
+        return [], f"I couldn't read {names}. That PDF is too large. Export it as a text PDF and send it again."
+    return [], (
+        f"I couldn't download {names}. "
+        f"Send the PDF once more, or upload it at http://127.0.0.1:{WEB_PORT}."
+    )
+
+
+async def _start_uploaded_plan(ctx: Context, sender: str, text: str, documents: list[dict]) -> None:
+    preferences, mode = preferences_for(text)
+    names = ", ".join(document["name"] for document in documents)
+    state = new_session()
+    state["documents"] = documents
+    state["preferences"] = preferences
+    state["mode"] = mode
+    state["chat_user"] = sender
+    state["phase"] = "queued"
+    state["timeline"] = [
+        {
+            "id": 1,
+            "agent": "CoordinatorAgent",
+            "text": f"CoordinatorAgent queued a plan from {names}.",
+            "status": "working",
+            "confidence": None,
+            "sources": [],
+            "ts": state["created_at"],
+        }
+    ]
+    save(state)
+    ctx.storage.set(f"session:{sender}", state["id"])
+    log.info("plan from upload %s files=%s", state["id"], names)
+    await handle_job(ctx, {"type": "plan", "session_id": state["id"], "sender": sender})
+
+
 @chat.on_message(ChatMessage)
 async def on_chat(ctx: Context, sender: str, msg: ChatMessage):
     await ctx.send(sender, ChatAcknowledgement(timestamp=datetime.now(timezone.utc), acknowledged_msg_id=msg.msg_id))
@@ -296,6 +400,16 @@ async def on_chat(ctx: Context, sender: str, msg: ChatMessage):
         elif isinstance(item, TextContent):
             parts.append(item.text)
     text = " ".join(parts).strip()
+    log.info("chat from %s parts=%s", sender, [getattr(item, "type", type(item).__name__) for item in msg.content])
+    if started:
+        await ctx.send(sender, attachment_metadata())
+    documents, attachment_error = documents_from_chat(ctx, msg)
+    if documents:
+        await _start_uploaded_plan(ctx, sender, text, documents)
+        return
+    if attachment_error:
+        await ctx.send(sender, text_message(attachment_error, done=False))
+        return
     command = parse_chat_command(text)
     if command["type"] == "plan":
         state = new_session()
@@ -323,7 +437,7 @@ async def on_chat(ctx: Context, sender: str, msg: ChatMessage):
     session_id = ctx.storage.get(f"session:{sender}")
     if command["type"] == "welcome" or not isinstance(session_id, str):
         if started or text:
-            await ctx.send(sender, text_message(WELCOME, done=True))
+            await ctx.send(sender, text_message(WELCOME, done=False))
         return
     if command["type"] == "select":
         state = load_session(session_id)

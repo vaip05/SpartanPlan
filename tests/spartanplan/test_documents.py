@@ -2,6 +2,14 @@ import base64
 import unittest
 from pathlib import Path
 
+from spartanplan.attachments import (
+    asset_id,
+    bytes_from_payload,
+    describe_resource,
+    document_from_bytes,
+    read_chat_attachment,
+    storage_url,
+)
 from spartanplan.audit import audit_degree
 from spartanplan.catalog import reset_overrides
 from spartanplan.config import SAMPLES
@@ -72,3 +80,67 @@ class DocumentParsingTests(unittest.TestCase):
         self.assertTrue(audit["ok"])
         remaining = {row["course_id"] for row in audit["remaining"]}
         self.assertEqual(remaining, {"CS 151", "CS 154", "CS 166", "ENGL 1B", "MATH 32"})
+
+    def test_chat_pdf_attachment_decodes_into_the_same_transcript(self):
+        path = Path(SAMPLES) / "SpartanPlan_Demo_Transcript_With_Major.pdf"
+        raw = path.read_bytes()
+        self.assertEqual(asset_id("ignored", "agent-storage://storage.agentverse.ai/asset-9"), "asset-9")
+        self.assertEqual(asset_id("resource-1", ""), "resource-1")
+        document = document_from_bytes(
+            "SpartanPlan_Demo_Transcript.pdf",
+            "application/pdf",
+            bytes_from_payload({"contents": base64.b64encode(raw).decode("ascii"), "mime_type": "application/pdf"}),
+        )
+        facts = read_documents({"documents": [document]})
+        self.assertTrue(facts["ok"])
+        self.assertEqual(facts["student_name"], "Alex Morgan")
+        self.assertEqual(facts["major"], "BS Data Science")
+
+    def test_storage_url_matches_the_endpoint_this_uagents_build_exposes(self):
+        from uagents_core.config import AgentverseConfig
+
+        config = AgentverseConfig()
+        self.assertEqual(storage_url(), config.storage_api)
+        self.assertFalse(hasattr(config, "storage_endpoint"))
+
+    def test_chat_pdf_asset_id_drops_the_extension(self):
+        uri = "agent-storage://storage.agentverse.ai/d1o2nkqwclgryn7kgtlk.pdf"
+        self.assertEqual(asset_id("ignored", uri), "d1o2nkqwclgryn7kgtlk")
+        path = Path(SAMPLES) / "SpartanPlan_Demo_Transcript_With_Major.pdf"
+        raw = path.read_bytes()
+        calls = []
+
+        def download(asset):
+            calls.append(asset)
+            if asset.endswith(".pdf"):
+                raise RuntimeError("missing")
+            return {"contents": base64.b64encode(raw).decode("ascii"), "mime_type": "application/pdf"}
+
+        entry = describe_resource("ignored", uri, {"mime_type": "application/pdf"})
+        body, mime = read_chat_attachment(entry, download, http_get=lambda _uri: None)
+        document = document_from_bytes(entry["name"], mime, body)
+        facts = read_documents({"documents": [document]})
+        self.assertEqual(calls[0], "d1o2nkqwclgryn7kgtlk")
+        self.assertEqual(mime, "application/pdf")
+        self.assertTrue(facts["ok"])
+        self.assertEqual(facts["student_name"], "Alex Morgan")
+
+    def test_https_resource_url_is_read_when_storage_has_no_asset(self):
+        raw = b"%PDF-1.4 transcript"
+        entry = describe_resource(
+            "11111111-1111-1111-1111-111111111111",
+            "https://cdn.example/files/transcript.pdf",
+            {"mime_type": "application/pdf"},
+        )
+
+        def download(_asset):
+            raise RuntimeError("no storage")
+
+        body, mime = read_chat_attachment(
+            entry,
+            download,
+            http_get=lambda uri: (raw, "application/pdf") if uri.endswith("transcript.pdf") else None,
+        )
+        document = document_from_bytes(entry["name"], mime, body)
+        self.assertEqual(document["mime"], "application/pdf")
+        self.assertTrue(document["b64"])
