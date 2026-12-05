@@ -2,8 +2,9 @@ import asyncio
 import json
 import logging
 
-from uagents import Agent, Context
+from uagents import Context
 
+from spartanplan.agents.build import build_agent
 from spartanplan.protocol import new_protocol
 
 from spartanplan.config import (
@@ -39,7 +40,7 @@ SPECS = [
 
 
 def _make(display: str, slug: str, seed: str, tasks: list[str]) -> Agent:
-    agent = Agent(name=slug, seed=seed, enable_agent_inspector=False)
+    agent = build_agent(name=slug, seed=seed, enable_agent_inspector=False)
     protocol = new_protocol()
     accepted = set(tasks)
 

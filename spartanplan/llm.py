@@ -12,12 +12,20 @@ import os
 import urllib.error
 import urllib.request
 
+from dotenv import load_dotenv
+
 log = logging.getLogger("spartanplan.llm")
 
 INTENTS = {"remaining", "why", "monitor", "replace", "friday", "schedules", "approve", "cancel", "unknown"}
+_failure: str | None = None
+
+
+def last_failure() -> str | None:
+    return _failure
 
 
 def api_key() -> str:
+    load_dotenv()
     return os.getenv("SPARTAN_LLM_API_KEY") or os.getenv("OPENAI_API_KEY") or ""
 
 
@@ -28,14 +36,18 @@ def _endpoint() -> tuple[str, str]:
 
 
 def _complete(system: str, user: str) -> str | None:
+    global _failure
+    _failure = None
     key = api_key()
     if not key:
+        _failure = "no_key"
         return None
     base, model = _endpoint()
     body = json.dumps(
         {
             "model": model,
             "temperature": 0,
+            "max_tokens": 500,
             "messages": [
                 {"role": "system", "content": system},
                 {"role": "user", "content": user},
@@ -45,18 +57,32 @@ def _complete(system: str, user: str) -> str | None:
     request = urllib.request.Request(
         f"{base}/chat/completions",
         data=body,
-        headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"},
+        headers={
+            "Authorization": f"Bearer {key}",
+            "Content-Type": "application/json",
+            "User-Agent": "SpartanPlan/1.0",
+        },
         method="POST",
     )
     try:
         with urllib.request.urlopen(request, timeout=20) as response:
             payload = json.loads(response.read().decode())
+    except urllib.error.HTTPError as exc:
+        detail = exc.read().decode(errors="replace")
+        if exc.code == 429 or "insufficient_quota" in detail or "credit_balance_exhausted" in detail:
+            _failure = "quota"
+        else:
+            _failure = "http"
+        log.warning("LLM request failed: HTTP %s", exc.code)
+        return None
     except (urllib.error.URLError, TimeoutError, json.JSONDecodeError, OSError) as exc:
+        _failure = "network"
         log.warning("LLM request failed: %s", exc)
         return None
     try:
-        return payload["choices"][0]["message"]["content"]
-    except (KeyError, IndexError, TypeError):
+        message = payload["choices"][0]["message"]
+        return message.get("content") or message.get("reasoning")
+    except (KeyError, IndexError, TypeError, AttributeError):
         return None
 
 
@@ -87,6 +113,28 @@ def interpret_message(text: str) -> dict | None:
         course = None
     preferences = parsed.get("preferences") if isinstance(parsed.get("preferences"), dict) else {}
     return {"intent": intent, "course": course, "preferences": preferences}
+
+
+def answer_question(question: str, context: dict) -> str | None:
+    """Answer a free-form student question from the current plan.
+
+    Returns None when no model key is configured or the request fails.
+    """
+    raw = _complete(
+        "You are SpartanPlan, talking with one SJSU student about their course plan. "
+        "Answer the question they actually asked, in a few plain sentences. "
+        "Use the session facts. If a fact is not there, say you don't have it. "
+        "Do not invent class numbers, seats, or grades. "
+        "Never say the student is enrolled. Never say Finish Enrolling was clicked. "
+        "Never ask for a password. "
+        "Planning, choosing a schedule, and the shopping cart still happen through the planner: "
+        "plan demo, select 1, and approve.",
+        "Session:\n" + json.dumps(context, default=str) + "\n\nQuestion: " + question,
+    )
+    if not raw:
+        return None
+    text = " ".join(raw.split())
+    return text[:1200] if text else None
 
 
 def explain_schedule(schedule: dict, prefs: dict) -> str | None:

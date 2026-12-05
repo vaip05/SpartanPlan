@@ -54,9 +54,19 @@ def verify_sections(payload: dict) -> dict:
     }
 
 
+def _is_full(row: dict | None) -> bool:
+    if not row:
+        return False
+    if row.get("status") in {"closed", "waitlist"}:
+        return True
+    seats = row.get("seats_open")
+    return seats is not None and int(seats or 0) == 0
+
+
 def monitor(payload: dict) -> dict:
     term = payload.get("term") or "Spring 2027"
     changes = []
+    full = []
     for meeting in payload.get("meetings") or []:
         live = section_by_number(str(meeting["class_number"]), term)
         if live is None:
@@ -70,9 +80,15 @@ def monitor(payload: dict) -> dict:
                 }
             )
             continue
-        already_full = meeting.get("status") == "closed" or (
-            meeting.get("seats_open") is not None and int(meeting.get("seats_open") or 0) == 0 and meeting.get("status") != "open"
-        )
+        if _is_full(live):
+            full.append(
+                {
+                    "class_number": str(live["class_number"]),
+                    "course_id": live.get("course_id") or meeting.get("course_id"),
+                    "section": live.get("section") or meeting.get("section"),
+                }
+            )
+        already_full = _is_full(meeting)
         if live["status"] != "open" and not already_full:
             changes.append(
                 {
@@ -105,11 +121,16 @@ def monitor(payload: dict) -> dict:
             )
     if changes:
         message = "Changed: " + " ".join(change["detail"] for change in changes)
+    elif full:
+        message = "Full: " + ", ".join(
+            f"{row.get('course_id')} section {row.get('section')}" for row in full
+        )
     else:
         message = "No changes."
     return {
         "ok": True,
         "changes": changes,
+        "full": full,
         "message": message,
         "confidence": 0.95,
         "source": "Demo schedule compared with the classes in your cart",

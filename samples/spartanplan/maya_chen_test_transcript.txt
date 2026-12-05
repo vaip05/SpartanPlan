@@ -1,0 +1,32 @@
+SAN JOSE STATE UNIVERSITY
+Unofficial Transcript
+Student: Maya Chen
+Student ID: 000000000
+Major: Computer Science, BS
+Catalog year: 2024-2025
+Level: Junior
+
+COMPLETED
+Fall 2024 | CS 46A | Introduction to Programming | 3 | A | SJSU
+Fall 2024 | ENGL 1A | First-Year Writing | 3 | A | SJSU
+Fall 2024 | COMM 20 | Public Speaking | 3 | A | SJSU
+Fall 2024 | PHYS 50 | General Physics I | 4 | B- | SJSU
+Fall 2024 | ENVS 10 | Life on a Changing Planet | 3 | B | SJSU
+Spring 2025 | CS 46B | Introduction to Data Structures | 3 | A- | SJSU
+Spring 2025 | ENGL 1B | Argument and Analysis | 3 | A- | SJSU
+Spring 2025 | MATH 42 | Discrete Mathematics | 3 | A- | SJSU
+Spring 2025 | PHYS 51 | General Physics II | 4 | B | SJSU
+Spring 2025 | PHIL 57 | Logic and Critical Reasoning | 3 | A- | SJSU
+Fall 2025 | CS 47 | Introduction to Computer Systems | 3 | B+ | SJSU
+Fall 2025 | CS 49J | Programming in Java | 3 | A | SJSU
+Fall 2025 | MATH 32 | Calculus III | 3 | B | SJSU
+Fall 2025 | HIST 15A | American History | 3 | A | SJSU
+Fall 2025 | AAS 33A | Asian Americans in the United States | 3 | A | SJSU
+Spring 2026 | SOCI 1 | Introduction to Sociology | 3 | B+ | SJSU
+Spring 2026 | KIN 15 | Stress Management | 3 | A | SJSU
+Spring 2026 | HUM 1A | Ancient Cultures | 3 | B+ | SJSU
+Spring 2026 | POLS 15 | Essentials of U.S. and California Government | 3 | A- | SJSU
+Spring 2026 | METR 12 | Global Warming | 3 | B | SJSU
+
+IN PROGRESS
+Fall 2026 | PHIL 186 | Professional and Business Ethics | 3 | IP | SJSU

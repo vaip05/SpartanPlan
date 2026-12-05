@@ -1,3 +1,4 @@
+import asyncio
 import json
 import logging
 import time
@@ -5,7 +6,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from uuid import uuid4
 
-from uagents import Agent, Context, Protocol
+from uagents import Context, Protocol
 from uagents_core.contrib.protocols.chat import (
     ChatAcknowledgement,
     ChatMessage,
@@ -15,9 +16,12 @@ from uagents_core.contrib.protocols.chat import (
     chat_protocol_spec,
 )
 
+from spartanplan.agents.build import build_agent
 from spartanplan.agents.specialists import BY_TASK
 from spartanplan.brain import build_payload, new_session, reduce
 from spartanplan.bridge import drain
+from spartanplan.chat_commands import parse_chat_command, schedule_id_for_rank
+from spartanplan.chat_voice import render_chat
 from spartanplan.config import (
     BUREAU_PORT,
     CART_TIMEOUT_SECONDS,
@@ -30,13 +34,12 @@ from spartanplan.documents import load_sample_documents
 from spartanplan.memory import get as load_session
 from spartanplan.memory import pending_states, save
 from spartanplan.models import AgentResult, AgentTask
-from spartanplan.preferences import DEFAULT_PREFERENCES
 from spartanplan.protocol import new_protocol
 
 log = logging.getLogger("spartanplan.coordinator")
 ROOT = Path(__file__).resolve().parents[2]
 
-agent = Agent(
+agent = build_agent(
     name="SpartanPlan",
     handle="spartanplan",
     description="SJSU course planning that stops at the one.SJSU shopping cart.",
@@ -51,9 +54,13 @@ chat = Protocol(spec=chat_protocol_spec)
 plan_protocol = new_protocol()
 
 WELCOME = (
-    f"SpartanPlan stops at the shopping cart. "
-    f"Open http://127.0.0.1:{WEB_PORT}, or reply **plan demo**. "
-    "I never ask for your password and I never click Finish Enrolling."
+    "SpartanPlan stops at the shopping cart. "
+    "Say **plan demo** for Maya Chen in browser mode (Spring 2027). "
+    "Name another semester with **plan demo Fall 2026**. "
+    "Then **select 1** and **approve**. "
+    "After you sign in, I open the enrollment shopping cart and click that semester. "
+    "I never ask for your password and I never click Finish Enrolling. "
+    f"The same controls are at http://127.0.0.1:{WEB_PORT}."
 )
 
 
@@ -64,12 +71,36 @@ def text_message(text: str, done: bool = False) -> ChatMessage:
     return ChatMessage(timestamp=datetime.now(timezone.utc), msg_id=uuid4(), content=content)
 
 
+async def _rank_before_reply(state: dict) -> None:
+    """Rank in this turn so the chat can list the schedules in the same message."""
+    from spartanplan.handlers import handle_task
+
+    action = {"task": "rank_schedules", "agent": "ScheduleRankingAgent"}
+    payload = build_payload(state, action)
+    result = await asyncio.to_thread(handle_task, action["task"], payload)
+    reduce(
+        state,
+        {
+            "type": "result",
+            "task": action["task"],
+            "agent": action["agent"],
+            "ok": bool(result.get("ok", True)),
+            "payload": result,
+            "error": result.get("error") or "",
+            "confidence": result.get("confidence") or 0,
+        },
+    )
+
+
 async def perform(ctx: Context, state: dict, actions: list[dict]) -> None:
     session_id = state["id"]
     calls = [action for action in actions if action.get("type") == "call"]
     if len(calls) > 1:
         log.error("Coordinator produced multiple calls for %s", session_id)
         calls = calls[:1]
+    if calls and calls[0].get("task") == "rank_schedules":
+        await _rank_before_reply(state)
+        calls = []
     if calls:
         await dispatch(ctx, state, calls[0])
     else:
@@ -100,9 +131,25 @@ async def dispatch(ctx: Context, state: dict, action: dict) -> None:
     )
 
 
+_QUIET_TASKS = {
+    "document_read",
+    "degree_audit",
+    "catalog_search",
+    "search_sections",
+    "check_prereqs",
+    "plan_schedules",
+    "rank_schedules",
+}
+
+
 async def flush_chat(ctx: Context, session_id: str) -> None:
     state = load_session(session_id)
     if not state or not state.get("chat_user"):
+        return
+    # Hold the status lines until the schedules are ready, then send one reply.
+    if state.get("pending_task") in _QUIET_TASKS:
+        state["chat_cursor"] = len(state.get("timeline") or [])
+        save(state)
         return
     cursor = state.get("chat_cursor") or 0
     fresh = (state.get("timeline") or [])[cursor:]
@@ -110,9 +157,12 @@ async def flush_chat(ctx: Context, session_id: str) -> None:
         return
     state["chat_cursor"] = len(state["timeline"])
     save(state)
+    spoken = render_chat(state, fresh)
+    if not spoken:
+        return
     await ctx.send(
         state["chat_user"],
-        text_message("\n\n".join(item["text"] for item in fresh), done=not state.get("pending_task")),
+        text_message(spoken, done=not state.get("pending_task")),
     )
 
 
@@ -246,19 +296,20 @@ async def on_chat(ctx: Context, sender: str, msg: ChatMessage):
         elif isinstance(item, TextContent):
             parts.append(item.text)
     text = " ".join(parts).strip()
-    lowered = text.lower()
-    if "plan demo" in lowered or lowered == "demo":
+    command = parse_chat_command(text)
+    if command["type"] == "plan":
         state = new_session()
         state["documents"] = load_sample_documents()
-        state["preferences"] = dict(DEFAULT_PREFERENCES)
-        state["mode"] = "mock"
+        state["preferences"] = command["preferences"]
+        state["mode"] = command["mode"]
         state["chat_user"] = sender
         state["phase"] = "queued"
+        term = command["preferences"]["term"]
         state["timeline"] = [
             {
                 "id": 1,
                 "agent": "CoordinatorAgent",
-                "text": "CoordinatorAgent queued the Maya Chen demo.",
+                "text": f"CoordinatorAgent queued the Maya Chen demo for {term}.",
                 "status": "working",
                 "confidence": None,
                 "sources": [],
@@ -270,11 +321,49 @@ async def on_chat(ctx: Context, sender: str, msg: ChatMessage):
         await handle_job(ctx, {"type": "plan", "session_id": state["id"], "sender": sender})
         return
     session_id = ctx.storage.get(f"session:{sender}")
-    if text and isinstance(session_id, str):
-        await handle_job(ctx, {"type": "message", "session_id": session_id, "text": text, "sender": sender})
+    if command["type"] == "welcome" or not isinstance(session_id, str):
+        if started or text:
+            await ctx.send(sender, text_message(WELCOME, done=True))
         return
-    if started or text:
-        await ctx.send(sender, text_message(WELCOME, done=True))
+    if command["type"] == "select":
+        state = load_session(session_id)
+        schedule_id = schedule_id_for_rank((state or {}).get("schedules"), command["rank"])
+        await handle_job(
+            ctx,
+            {"type": "select", "session_id": session_id, "schedule_id": schedule_id, "sender": sender},
+        )
+        return
+    if command["type"] == "approve":
+        state = load_session(session_id) or {}
+        numbers = (state.get("confirmation") or {}).get("class_numbers") or []
+        await handle_job(
+            ctx,
+            {
+                "type": "approve",
+                "session_id": session_id,
+                "confirmed": True,
+                "class_numbers": numbers,
+                "mode": state.get("mode") or "browser",
+                "sender": sender,
+            },
+        )
+        return
+    if command["type"] == "cancel":
+        await handle_job(
+            ctx,
+            {
+                "type": "approve",
+                "session_id": session_id,
+                "confirmed": False,
+                "class_numbers": [],
+                "sender": sender,
+            },
+        )
+        return
+    if command["type"] == "monitor":
+        await handle_job(ctx, {"type": "monitor", "session_id": session_id, "sender": sender})
+        return
+    await handle_job(ctx, {"type": "message", "session_id": session_id, "text": command["text"], "sender": sender})
 
 
 @chat.on_message(ChatAcknowledgement)

@@ -3,6 +3,7 @@ import os
 os.environ["SPARTAN_SCHEDULE"] = "demo"
 
 import unittest
+from unittest.mock import patch
 
 from spartanplan.brain import new_session
 from spartanplan.catalog import close_section, reset_overrides
@@ -91,7 +92,7 @@ class RoutingTests(unittest.TestCase):
         self.assertIn("Flagged", state["last_answer"])
 
         drive(state, {"type": "user", "text": "Why was CS 157A rejected?"})
-        self.assertIn("CS 146 was not found", state["last_answer"])
+        self.assertIn("needs CS 146 first", state["last_answer"])
 
         drive(state, {"type": "user", "text": "Show me the schedule with Fridays off."})
         self.assertIn("Friday", state["last_answer"])
@@ -105,7 +106,7 @@ class RoutingTests(unittest.TestCase):
 
         drive(state, {"type": "user", "text": "Did any of my selected classes fill up?"})
         self.assertEqual(state["routes"][-1], "monitor")
-        self.assertTrue(any("no changes" in item.lower() for item in _texts(state)))
+        self.assertTrue(any("none of your classes filled up" in item.lower() for item in _texts(state)))
 
     def test_unreadable_upload_does_not_call_the_audit(self):
         state = new_session("blur")
@@ -222,3 +223,25 @@ class RoutingTests(unittest.TestCase):
         self.assertNotIn("document_read", state["routes"][len(routes_before) :])
         self.assertEqual(state["phase"], "confirm")
         self.assertIsNone(state["explicit_approval"])
+
+    def test_an_open_question_is_answered_by_the_model(self):
+        state = new_session("chat")
+        with patch("spartanplan.llm.answer_question", return_value="Campus is open until 10.") as asked:
+            drive(state, {"type": "user", "text": "What time does the library close?"})
+        asked.assert_called_once()
+        self.assertIn("Campus is open until 10.", _texts(state))
+        self.assertEqual(asked.call_args.args[0], "What time does the library close?")
+
+    def test_an_open_question_without_a_model_says_so(self):
+        state = new_session("chat")
+        with patch("spartanplan.llm.api_key", return_value=""):
+            drive(state, {"type": "user", "text": "What time does the library close?"})
+        self.assertIn("SPARTAN_LLM_API_KEY", "\n".join(_texts(state)))
+
+    def test_an_open_question_names_a_credit_block(self):
+        state = new_session("chat")
+        with patch("spartanplan.llm.answer_question", return_value=None), patch(
+            "spartanplan.llm.last_failure", return_value="quota"
+        ):
+            drive(state, {"type": "user", "text": "What time does the library close?"})
+        self.assertIn("no credits left", "\n".join(_texts(state)))

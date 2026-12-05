@@ -149,10 +149,13 @@ def build_payload(state: dict, action: dict) -> dict:
             "replacement_requires_approval": True,
         }
     if task == "monitor":
-        cart = state.get("cart") or {}
-        meetings = cart.get("classes") or []
-        if not meetings and state.get("confirmation"):
+        schedule = selected_schedule(state)
+        if schedule and schedule.get("meetings"):
+            meetings = schedule["meetings"]
+        elif state.get("confirmation"):
             meetings = state["confirmation"].get("classes") or []
+        else:
+            meetings = (state.get("cart") or {}).get("classes") or []
         return {"meetings": meetings, "term": term}
     if task == "repair_schedule":
         schedule = selected_schedule(state)
@@ -669,11 +672,32 @@ def _after_cart(state: dict, payload: dict) -> list[dict]:
     return [_call(state, "monitor")]
 
 
+def _full_answer(full: list[dict]) -> str:
+    names = []
+    for row in full:
+        course = row.get("course_id") or "A class"
+        section = row.get("section")
+        names.append(f"{course} section {section}" if section else course)
+    if len(names) == 1:
+        return f"Yes. {names[0]} is full."
+    return f"Yes. {_english(names)} are full."
+
+
 def _after_monitor(state: dict, payload: dict) -> list[dict]:
+    first_look = state.get("monitor") is None and bool(state.get("cart"))
     state["monitor"] = payload
     state["phase"] = "monitoring"
-    _say(state, "MonitoringAgent", payload.get("message") or "Monitoring check finished.", "done" if not payload.get("changes") else "warn", payload.get("confidence"))
     changes = payload.get("changes") or []
+    message = payload.get("message") or "Monitoring check finished."
+    full = payload.get("full") or []
+    if not changes:
+        if first_look:
+            message = "Courses added to shopping cart! Let me know how else I can help"
+        elif full:
+            message = _full_answer(full)
+        else:
+            message = "No. None of your classes filled up. They're still the same."
+    _say(state, "MonitoringAgent", message, "done" if not changes else "warn", payload.get("confidence"))
     if changes and changes[0].get("course_id") and state.get("cart"):
         state["repair_course"] = changes[0]["course_id"]
         _say(
@@ -747,6 +771,12 @@ def _user(state: dict, text: str) -> list[dict]:
     if kind == "replace":
         return _replace(state, intent.get("course"))
     if kind == "monitor":
+        if "potential" in question.lower():
+            from spartanplan.chat_voice import potential_filled_question
+
+            if not state.get("schedules"):
+                return _reply(state, "I don't have schedules yet. Say plan demo and I'll check.")
+            return _reply(state, potential_filled_question(state.get("schedules")))
         if not (state.get("cart") or state.get("confirmation")):
             return _reply(state, "No classes selected yet.")
         _say(state, "CoordinatorAgent", "Rechecking your classes.")
@@ -760,25 +790,85 @@ def _user(state: dict, text: str) -> list[dict]:
         if state.get("phase") == "confirm":
             state["phase"] = "review"
         return _reply(state, "Okay. Nothing added.")
-    return _reply(state, "Ask what's left, why a course was dropped, if a class filled, or for a swap.")
+    from spartanplan.llm import answer_question, last_failure
+
+    answer = answer_question(question, _chat_context(state))
+    if answer:
+        return _reply(state, answer)
+    if last_failure() == "quota":
+        return _reply(
+            state,
+            "Your OpenAI key is set, but that account has no credits left. "
+            "Add credits at platform.openai.com and ask again.",
+        )
+    if last_failure() == "no_key":
+        return _reply(state, "I can answer that once an LLM key is set. Add SPARTAN_LLM_API_KEY to .env and ask again.")
+    return _reply(state, "The model didn't answer just now. Ask me again.")
+
+
+def _chat_context(state: dict) -> dict:
+    prefs = state.get("preferences") or {}
+    audit = state.get("audit") or {}
+    schedules = []
+    for schedule in (state.get("schedules") or [])[:3]:
+        meetings = []
+        for meeting in schedule.get("meetings") or []:
+            meetings.append(
+                {
+                    "course": meeting.get("course_id"),
+                    "section": meeting.get("section"),
+                    "class_number": meeting.get("class_number"),
+                    "days": meeting.get("days"),
+                    "start": meeting.get("start"),
+                    "end": meeting.get("end"),
+                    "instructor": meeting.get("instructor"),
+                    "seats_open": meeting.get("seats_open"),
+                    "status": meeting.get("status"),
+                }
+            )
+        schedules.append(
+            {
+                "rank": schedule.get("rank"),
+                "title": schedule.get("title"),
+                "units": schedule.get("units"),
+                "friday_off": schedule.get("friday_off"),
+                "meetings": meetings,
+            }
+        )
+    prior = []
+    for turn in (state.get("chat") or [])[-6:]:
+        prior.append({"role": turn.get("role"), "text": turn.get("text")})
+    return {
+        "student": state.get("student_name"),
+        "major": state.get("major"),
+        "phase": state.get("phase"),
+        "term": prefs.get("term"),
+        "preferences": {
+            "units": prefs.get("units"),
+            "earliest": prefs.get("earliest"),
+            "latest": prefs.get("latest"),
+            "days": prefs.get("preferred_days"),
+            "friday_off": prefs.get("friday_off"),
+            "priority": prefs.get("priority"),
+        },
+        "remaining": [
+            {"course": row.get("course_id"), "title": row.get("title")}
+            for row in (audit.get("remaining") or [])
+        ],
+        "not_ready": [
+            {"course": row.get("course_id"), "missing": row.get("missing"), "title": row.get("title")}
+            for row in (state.get("rejections") or [])
+        ],
+        "ge_open": audit.get("ge_remaining") or [],
+        "schedules": schedules,
+        "selected_schedule_id": state.get("selected_schedule_id"),
+        "cart_classes": (state.get("cart") or {}).get("class_numbers") or [],
+        "recent_chat": prior,
+    }
 
 
 def _interpret(state: dict, question: str) -> dict:
-    from spartanplan.llm import interpret_message
-
-    guessed = interpret_message(question)
-    if not guessed:
-        return interpret(question)
-    patch = guessed.get("preferences") or {}
-    if patch.get("earliest") or patch.get("friday_off") is True:
-        prefs = dict(state.get("preferences") or {})
-        if patch.get("earliest"):
-            prefs["earliest"] = str(patch["earliest"])
-        if patch.get("friday_off") is True:
-            prefs["friday_off"] = True
-            prefs["preferred_days"] = [day for day in (prefs.get("preferred_days") or []) if day != "Fri"]
-        state["preferences"] = prefs
-    return {"intent": guessed["intent"], "course": guessed.get("course")}
+    return interpret(question)
 
 
 def _explain_top(state: dict) -> str | None:
@@ -791,49 +881,43 @@ def _explain_top(state: dict) -> str | None:
 
 
 def _schedule_answer(state: dict) -> str:
-    schedules = state.get("schedules") or []
-    if not schedules:
-        return "No schedule yet. Run the demo or upload files."
-    blocks = []
-    for schedule in schedules:
-        summary = (
-            f"**Rank {schedule.get('rank')}: {schedule.get('title')}**\n\n"
-            f"{schedule.get('units')} units · {schedule.get('campus_day_count')} campus days · "
-            f"earliest {schedule.get('earliest') or 'unscheduled'}"
-        )
-        rows = [
-            [
-                meeting.get("course_id"),
-                meeting.get("component"),
-                meeting.get("section"),
-                meeting.get("class_number"),
-                _when(meeting),
-                meeting.get("instructor"),
-                meeting.get("instructor"),
-            ]
-            for meeting in schedule.get("meetings") or []
-        ]
-        table = _markdown_table(["Course", "Type", "Section", "Class", "When", "Instructor", "RMP"], rows)
-        explanation = schedule.get("explanation")
-        extra = f"\n\n{explanation}" if explanation else ""
-        blocks.append(f"{summary}\n\n{table}{extra}")
-    return "\n\n".join(blocks)
+    from spartanplan.chat_voice import format_schedule_options
+
+    term = (state.get("preferences") or {}).get("term")
+    return format_schedule_options(state.get("schedules") or [], term)
 
 
 def _friday(state: dict) -> list[dict]:
-    matches = [schedule for schedule in state.get("schedules") or [] if schedule.get("friday_off")]
+    schedules = list(state.get("schedules") or [])
+    matches = [schedule for schedule in schedules if schedule.get("friday_off")]
     if matches:
-        titles = "; ".join(f"{schedule['id']} {schedule.get('title')}" for schedule in matches)
-        return _reply(state, f"Friday already free: {titles}.")
+        if len(matches) == len(schedules):
+            if len(matches) == 1:
+                answer = "Yes. Friday is off on this schedule."
+            else:
+                answer = f"Yes. Friday is off on all {len(matches)} schedules."
+        else:
+            names = []
+            for schedule in matches:
+                rank = schedule.get("rank")
+                title = schedule.get("title")
+                if rank and title:
+                    names.append(f"rank {rank}, {title}")
+                elif rank:
+                    names.append(f"rank {rank}")
+                else:
+                    names.append(title or "one of them")
+            answer = f"Yes. Friday is off on {_english(names)}."
+        return _reply(state, answer)
     if state.get("eligibility"):
         prefs = dict(state.get("preferences") or {})
         prefs["friday_off"] = True
         prefs["preferred_days"] = [day for day in (prefs.get("preferred_days") or []) if day != "Fri"]
         state["preferences"] = prefs
-        _say(state, "CoordinatorAgent", "No Friday-free schedule. Replanning.")
+        _say(state, "CoordinatorAgent", "None of these keep Friday free, so I'm building a new set.")
         state["phase"] = "planning"
         return [_call(state, "plan_schedules")]
-    return _reply(state, "Plan a term first.")
+    return _reply(state, "Plan a term first, and I'll check Friday for you.")
 
 
 def _replace(state: dict, course_id: str | None) -> list[dict]:
@@ -850,21 +934,57 @@ def _replace(state: dict, course_id: str | None) -> list[dict]:
     return [_call(state, "repair_schedule")]
 
 
+def _course_bullet(row: dict) -> str:
+    course_id = row.get("course_id") or "Course"
+    title = row.get("title")
+    if title:
+        return f"- **{course_id}** — {title}"
+    return f"- **{course_id}**"
+
+
+def _needs_phrase(missing: list[str]) -> str:
+    names = [name for name in missing if name]
+    if not names:
+        return "a prerequisite is missing"
+    if len(names) == 1:
+        return f"needs {names[0]} first"
+    if len(names) == 2:
+        return f"needs {names[0]} and {names[1]} first"
+    return "needs " + ", ".join(names[:-1]) + f", and {names[-1]} first"
+
+
 def _remaining_answer(state: dict) -> str:
     audit = state.get("audit")
     if not audit:
         return "No audit yet. Upload your documents."
-    remaining = [f"{row['course_id']} ({row['title']})" for row in audit.get("remaining") or []]
-    rejected = {row["course_id"]: row["reason"] for row in state.get("rejections") or []}
-    lines = ["Still need: " + ("; ".join(remaining) if remaining else "nothing concrete.")]
+    remaining = list(audit.get("remaining") or [])
+    rejected = {row["course_id"]: row for row in state.get("rejections") or []}
+    ready = [row for row in remaining if row.get("course_id") not in rejected]
+    blocked = [row for row in remaining if row.get("course_id") in rejected]
+    blocks = ["Here's what's left."]
+    if ready:
+        blocks.append("You can take these:\n" + "\n".join(_course_bullet(row) for row in ready))
+    elif not blocked:
+        blocks.append("No concrete courses left.")
+    if blocked:
+        lines = []
+        for row in blocked:
+            reason = rejected.get(row.get("course_id")) or {}
+            lines.append(f"{_course_bullet(row)}. {_needs_phrase(reason.get('missing') or []).capitalize()}.")
+        blocks.append("Not yet. A prerequisite is still missing:\n" + "\n".join(lines))
     if audit.get("ambiguous"):
-        lines.append("Flagged, not scheduled: " + " ".join(item["detail"] for item in audit["ambiguous"]))
+        details = " ".join(item["detail"] for item in audit["ambiguous"])
+        blocks.append("Flagged, not scheduled:\n" + details)
     if audit.get("ge_remaining"):
-        lines.append("GE open: " + ", ".join(audit["ge_remaining"]) + ".")
-    ineligible = [rejected[course_id] for course_id in rejected if any(row["course_id"] == course_id for row in audit.get("remaining") or [])]
-    if ineligible:
-        lines.append("Not eligible: " + " ".join(ineligible))
-    return " ".join(lines)
+        areas = list(audit["ge_remaining"])
+        if len(areas) == 1:
+            listed = areas[0]
+        elif len(areas) == 2:
+            listed = f"{areas[0]} and {areas[1]}"
+        else:
+            listed = ", ".join(areas[:-1]) + f", and {areas[-1]}"
+        blocks.append(f"General education still open: {listed}.")
+    return "\n\n".join(blocks)
 
 
 def _why_answer(state: dict, course_id: str | None) -> str:
@@ -874,7 +994,12 @@ def _why_answer(state: dict, course_id: str | None) -> str:
     if course_id:
         match = next((row for row in rejections if row["course_id"] == course_id), None)
         if match:
-            return match["reason"] + (f" Evidence: {match.get('source')}." if match.get("source") else "")
+            title = match.get("title")
+            name = f"{course_id}, {title}," if title else course_id
+            if match.get("missing"):
+                return f"{name} has to wait. It {_needs_phrase(match['missing'])}."
+            reason = match["reason"].replace("PrerequisiteCheckerAgent rejected ", "")
+            return f"{name} has to wait. {reason[0].upper() + reason[1:] if reason else ''}"
         cleared = (state.get("eligibility") or {}).get("eligible") or []
         if any(row["course_id"] == course_id for row in cleared):
             evidence = next(row["evidence"] for row in cleared if row["course_id"] == course_id)
