@@ -1,0 +1,159 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>SpartanPlan</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,560;9..144,680&family=Outfit:wght@380;520;640&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <header class="top">
+    <div>
+      <p class="eyebrow">San José State · course planning</p>
+      <h1>SpartanPlan</h1>
+      <p class="lede">A coordinator and nine specialists turn your audit into schedules, then stop at the one.SJSU shopping cart.</p>
+    </div>
+    <div class="top-meta">
+      <p id="session-label">No session yet</p>
+      <p id="phase-label">Waiting for documents</p>
+    </div>
+  </header>
+
+  <div class="layout">
+    <aside class="log">
+      <div class="log-head">
+        <h2>Desk log</h2>
+        <p>Only the coordinator talks to you. Specialists report back to it.</p>
+      </div>
+      <ol id="roster" class="roster"></ol>
+      <ol id="timeline" class="timeline" aria-live="polite"></ol>
+      <form id="ask" class="ask">
+        <label for="question">Ask the coordinator</label>
+        <div class="ask-row">
+          <input id="question" name="question" type="text" placeholder="What classes do I still need?" autocomplete="off">
+          <button type="submit">Ask</button>
+        </div>
+      </form>
+    </aside>
+
+    <main>
+      <div class="tabs" role="tablist">
+        <button type="button" class="tab is-on" data-tab="plan" role="tab" aria-selected="true">Plan</button>
+        <button type="button" class="tab" data-tab="requirements" role="tab" aria-selected="false">Requirements</button>
+        <button type="button" class="tab" data-tab="schedules" role="tab" aria-selected="false">Schedules</button>
+        <button type="button" class="tab" data-tab="cart" role="tab" aria-selected="false">Cart</button>
+      </div>
+
+      <section id="panel-plan" class="panel is-on">
+        <div class="panel-head">
+          <h2>Documents and preferences</h2>
+          <p>The demo student is Maya Chen, a junior in Computer Science. The request is 15 units, nothing before 10:00, Fridays off.</p>
+        </div>
+        <div class="actions">
+          <button type="button" id="run-demo" class="primary">Run the Maya Chen demo</button>
+          <button type="button" id="plan-upload">Plan my uploads</button>
+        </div>
+        <form id="prefs" class="prefs">
+          <label class="file">
+            <span>Academic documents</span>
+            <input id="files" type="file" multiple accept=".txt,.json,.pdf,text/plain,application/pdf,image/*">
+          </label>
+          <p id="file-note" class="note">No files selected. The demo uses the four sample exports.</p>
+          <label>Semester<input id="term" value="Spring 2027"></label>
+          <label>Units<input id="units" type="number" min="1" max="21" value="15"></label>
+          <label>Earliest start<input id="earliest" type="time" value="10:00"></label>
+          <label>Latest end<input id="latest" type="time" value="21:00"></label>
+          <fieldset>
+            <legend>Preferred days</legend>
+            <label class="check"><input type="checkbox" name="day" value="Mon" checked> Mon</label>
+            <label class="check"><input type="checkbox" name="day" value="Tue" checked> Tue</label>
+            <label class="check"><input type="checkbox" name="day" value="Wed" checked> Wed</label>
+            <label class="check"><input type="checkbox" name="day" value="Thu" checked> Thu</label>
+            <label class="check"><input type="checkbox" name="day" value="Fri"> Fri</label>
+          </fieldset>
+          <label class="check wide"><input id="friday" type="checkbox" checked> Keep Fridays off</label>
+          <label>Max campus days<input id="cap" type="number" min="0" max="7" value="4"></label>
+          <label>Instruction
+            <select id="instruction">
+              <option value="any">Online or in person</option>
+              <option value="in_person">In person only</option>
+              <option value="online">Online only</option>
+            </select>
+          </label>
+          <label>Priority
+            <select id="priority">
+              <option value="graduation">Graduation requirements</option>
+              <option value="easier">Easier weekly shape</option>
+              <option value="open_seats">Open seats</option>
+            </select>
+          </label>
+          <label>Preferred professors<input id="professors" placeholder="Adeyemi, Brooks"></label>
+          <label>Run mode
+            <select id="run-mode">
+              <option value="mock">Demo cart (simulated one.SJSU)</option>
+              <option value="browser">Browser cart (you log in)</option>
+            </select>
+          </label>
+        </form>
+        <p id="mode-note" class="note">Mock mode never contacts one.SJSU. Browser mode opens a window after you approve, waits for you to log in, and will not type a password or click Finish Enrolling.</p>
+        <p id="form-error" class="error" hidden></p>
+      </section>
+
+      <section id="panel-requirements" class="panel" hidden>
+        <div class="panel-head">
+          <h2>Requirements and catalog evidence</h2>
+          <p id="req-summary">The degree audit appears here after the documents are read.</p>
+        </div>
+        <div id="flags"></div>
+        <div class="split">
+          <div>
+            <h3>Still open</h3>
+            <ul id="remaining" class="req-list"></ul>
+          </div>
+          <div>
+            <h3>Satisfied</h3>
+            <ul id="satisfied" class="req-list"></ul>
+          </div>
+        </div>
+        <h3>Catalog evidence</h3>
+        <div id="evidence" class="evidence"></div>
+      </section>
+
+      <section id="panel-schedules" class="panel" hidden>
+        <div class="panel-head">
+          <h2>Schedule comparison</h2>
+          <p>Each option already has its lab, skips Friday, and starts at 10:00 or later. Prerequisite failures are listed under the cards.</p>
+        </div>
+        <div id="schedules" class="schedules"></div>
+        <div id="rejections"></div>
+      </section>
+
+      <section id="panel-cart" class="panel" hidden>
+        <div class="panel-head">
+          <h2>Shopping cart</h2>
+          <p>Placement ends when the classes are in the cart. You review them and finish enrollment yourself.</p>
+        </div>
+        <div id="cart"></div>
+      </section>
+    </main>
+  </div>
+
+  <dialog id="approve-dialog">
+    <form method="dialog" id="approve-form">
+      <p class="eyebrow">Final confirmation</p>
+      <h2>Add these classes to the cart?</h2>
+      <p>This is the only list EnrollmentCartAgent is allowed to touch. Finish Enrolling stays unclicked.</p>
+      <ul id="approve-list"></ul>
+      <label class="check wide"><input id="approve-check" type="checkbox"> I approve adding exactly these classes to my one.SJSU shopping cart.</label>
+      <div class="actions">
+        <button type="button" id="approve-go" class="primary" disabled>Add to cart</button>
+        <button type="button" id="approve-stop" value="cancel">Not yet</button>
+      </div>
+    </form>
+  </dialog>
+  <script src="/app.js"></script>
+</body>
+</html>

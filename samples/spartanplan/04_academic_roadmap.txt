@@ -1,0 +1,16 @@
+SAN JOSE STATE UNIVERSITY
+Academic Roadmap
+Student: Maya Chen
+Major: Computer Science, BS
+Advisor note: Spring 2027 target is 15 units with no Friday classes.
+
+RECOMMENDED
+Spring 2027 | CS 146
+Spring 2027 | CS 151
+Spring 2027 | CS 147
+Spring 2027 | CS 100W
+Spring 2027 | MATH 161A
+
+STRETCH
+Spring 2027 | CS 149 | only if CS 146 and CS 147 are already complete
+Spring 2027 | CS 157A | only if CS 146 is already complete

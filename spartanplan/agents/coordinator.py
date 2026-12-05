@@ -1,0 +1,270 @@
+import json
+import logging
+import time
+from datetime import datetime, timezone
+from pathlib import Path
+from uuid import uuid4
+
+from uagents import Agent, Context, Protocol
+from uagents_core.contrib.protocols.chat import (
+    ChatAcknowledgement,
+    ChatMessage,
+    EndSessionContent,
+    StartSessionContent,
+    TextContent,
+    chat_protocol_spec,
+)
+
+from spartanplan.agents.specialists import BY_TASK
+from spartanplan.brain import build_payload, new_session, reduce
+from spartanplan.bridge import drain
+from spartanplan.config import BUREAU_PORT, COORDINATOR_SEED, TASK_TIMEOUT_SECONDS, USE_MAILBOX, WEB_PORT
+from spartanplan.documents import load_sample_documents
+from spartanplan.memory import get as load_session
+from spartanplan.memory import pending_states, save
+from spartanplan.models import AgentResult, AgentTask
+from spartanplan.preferences import DEFAULT_PREFERENCES
+from spartanplan.protocol import new_protocol
+
+log = logging.getLogger("spartanplan.coordinator")
+ROOT = Path(__file__).resolve().parents[2]
+
+agent = Agent(
+    name="SpartanPlan",
+    handle="spartanplan",
+    description="SJSU course planning that stops at the one.SJSU shopping cart.",
+    readme_path=str(ROOT / "README.md"),
+    seed=COORDINATOR_SEED,
+    port=BUREAU_PORT,
+    mailbox=USE_MAILBOX,
+    network="testnet",
+    publish_agent_details=USE_MAILBOX,
+)
+chat = Protocol(spec=chat_protocol_spec)
+plan_protocol = new_protocol()
+
+WELCOME = (
+    f"SpartanPlan plans an SJSU term and stops at the shopping cart. "
+    f"Open http://127.0.0.1:{WEB_PORT} to upload a degree audit, or reply **plan demo** "
+    "for Maya Chen's 15-unit Spring 2027 plan with no classes before 10:00 and Fridays off. "
+    "I never ask for your password and I never click Finish Enrolling."
+)
+
+
+def text_message(text: str, done: bool = False) -> ChatMessage:
+    content: list = [TextContent(type="text", text=text)]
+    if done:
+        content.append(EndSessionContent(type="end-session"))
+    return ChatMessage(timestamp=datetime.now(timezone.utc), msg_id=uuid4(), content=content)
+
+
+async def perform(ctx: Context, state: dict, actions: list[dict]) -> None:
+    session_id = state["id"]
+    calls = [action for action in actions if action.get("type") == "call"]
+    if len(calls) > 1:
+        log.error("Coordinator produced multiple calls for %s", session_id)
+        calls = calls[:1]
+    if calls:
+        await dispatch(ctx, state, calls[0])
+    else:
+        state["pending_task"] = None
+        state["pending_request"] = None
+        state.pop("pending_since", None)
+        save(state)
+    await flush_chat(ctx, session_id)
+
+
+async def dispatch(ctx: Context, state: dict, action: dict) -> None:
+    request_id = str(uuid4())
+    state["pending_task"] = action["task"]
+    state["pending_request"] = request_id
+    state["pending_since"] = time.monotonic()
+    payload = build_payload(state, action)
+    save(state)
+    target = BY_TASK[action["task"]]
+    log.info("route %s %s -> %s", state["id"], action["task"], action["agent"])
+    await ctx.send(
+        target.address,
+        AgentTask(
+            request_id=request_id,
+            session_id=state["id"],
+            task=action["task"],
+            payload_json=json.dumps(payload),
+        ),
+    )
+
+
+async def flush_chat(ctx: Context, session_id: str) -> None:
+    state = load_session(session_id)
+    if not state or not state.get("chat_user"):
+        return
+    cursor = state.get("chat_cursor") or 0
+    fresh = (state.get("timeline") or [])[cursor:]
+    if not fresh:
+        return
+    state["chat_cursor"] = len(state["timeline"])
+    save(state)
+    await ctx.send(
+        state["chat_user"],
+        text_message("\n\n".join(item["text"] for item in fresh), done=not state.get("pending_task")),
+    )
+
+
+async def handle_job(ctx: Context, job: dict) -> None:
+    kind = job.get("type")
+    try:
+        if kind == "plan":
+            state = load_session(job["session_id"])
+            if state is None:
+                return
+            if job.get("sender"):
+                state["chat_user"] = job["sender"]
+            actions = reduce(
+                state,
+                {
+                    "type": "start",
+                    "documents": state.get("documents") or [],
+                    "preferences": state.get("preferences") or {},
+                    "mode": state.get("mode") or "mock",
+                },
+            )
+            await perform(ctx, state, actions)
+            return
+        if kind == "simulate_close":
+            from spartanplan.catalog import close_section
+
+            close_section(str(job["class_number"]))
+            state = load_session(job["session_id"])
+            if state is None:
+                return
+            actions = reduce(
+                state,
+                {
+                    "type": "monitor_request",
+                    "reason": (
+                        f"Demo schedule change: class {job['class_number']} is now closed. "
+                        "CoordinatorAgent asked MonitoringAgent to recheck."
+                    ),
+                },
+            )
+            await perform(ctx, state, actions)
+            return
+        state = load_session(job.get("session_id") or "")
+        if state is None:
+            return
+        if job.get("sender"):
+            state["chat_user"] = job["sender"]
+        if kind == "select":
+            event = {"type": "select", "schedule_id": job.get("schedule_id")}
+        elif kind == "approve":
+            event = {
+                "type": "approve",
+                "confirmed": bool(job.get("confirmed")),
+                "class_numbers": job.get("class_numbers") or [],
+            }
+        elif kind == "message":
+            event = {"type": "user", "text": job.get("text") or ""}
+        elif kind == "monitor":
+            event = {"type": "monitor_request"}
+        else:
+            return
+        actions = reduce(state, event)
+        await perform(ctx, state, actions)
+    except Exception:
+        log.exception("Job failed: %s", kind)
+
+
+@agent.on_interval(period=0.4)
+async def pump(ctx: Context):
+    for job in drain():
+        await handle_job(ctx, job)
+    now = time.monotonic()
+    for snapshot in pending_states():
+        since = snapshot.get("pending_since") or now
+        if now - since < TASK_TIMEOUT_SECONDS:
+            continue
+        current = load_session(snapshot["id"])
+        if current is None or current.get("pending_request") != snapshot.get("pending_request"):
+            continue
+        if not current.get("pending_since") or now - current["pending_since"] < TASK_TIMEOUT_SECONDS:
+            continue
+        log.warning("timeout %s %s", current["id"], current.get("pending_task"))
+        actions = reduce(current, {"type": "timeout"})
+        await perform(ctx, current, actions)
+
+
+@plan_protocol.on_message(AgentResult, replies=AgentTask)
+async def on_result(ctx: Context, sender: str, msg: AgentResult):
+    state = load_session(msg.session_id)
+    if state is None or state.get("pending_request") != msg.request_id:
+        log.info("ignored stale result %s %s", msg.task, msg.request_id)
+        return
+    try:
+        payload = json.loads(msg.payload_json or "{}")
+    except json.JSONDecodeError:
+        payload = {"ok": False, "error": "Specialist returned invalid JSON."}
+    log.info("result %s %s ok=%s", msg.session_id, msg.task, msg.ok)
+    actions = reduce(
+        state,
+        {
+            "type": "result",
+            "task": msg.task,
+            "agent": msg.agent,
+            "ok": msg.ok,
+            "payload": payload,
+            "error": msg.error,
+            "confidence": msg.confidence,
+        },
+    )
+    await perform(ctx, state, actions)
+
+
+@chat.on_message(ChatMessage)
+async def on_chat(ctx: Context, sender: str, msg: ChatMessage):
+    await ctx.send(sender, ChatAcknowledgement(timestamp=datetime.now(timezone.utc), acknowledged_msg_id=msg.msg_id))
+    parts = []
+    started = False
+    for item in msg.content:
+        if isinstance(item, StartSessionContent):
+            started = True
+        elif isinstance(item, TextContent):
+            parts.append(item.text)
+    text = " ".join(parts).strip()
+    lowered = text.lower()
+    if "plan demo" in lowered or lowered == "demo":
+        state = new_session()
+        state["documents"] = load_sample_documents()
+        state["preferences"] = dict(DEFAULT_PREFERENCES)
+        state["mode"] = "mock"
+        state["chat_user"] = sender
+        state["phase"] = "queued"
+        state["timeline"] = [
+            {
+                "id": 1,
+                "agent": "CoordinatorAgent",
+                "text": "CoordinatorAgent queued the Maya Chen demo.",
+                "status": "working",
+                "confidence": None,
+                "sources": [],
+                "ts": state["created_at"],
+            }
+        ]
+        save(state)
+        ctx.storage.set(f"session:{sender}", state["id"])
+        await handle_job(ctx, {"type": "plan", "session_id": state["id"], "sender": sender})
+        return
+    session_id = ctx.storage.get(f"session:{sender}")
+    if text and isinstance(session_id, str):
+        await handle_job(ctx, {"type": "message", "session_id": session_id, "text": text, "sender": sender})
+        return
+    if started or text:
+        await ctx.send(sender, text_message(WELCOME, done=True))
+
+
+@chat.on_message(ChatAcknowledgement)
+async def on_ack(ctx: Context, sender: str, msg: ChatAcknowledgement):
+    return
+
+
+agent.include(plan_protocol)
+agent.include(chat, publish_manifest=True)

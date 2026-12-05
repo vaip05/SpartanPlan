@@ -1,0 +1,30 @@
+SAN JOSE STATE UNIVERSITY
+Degree Audit
+Student: Maya Chen
+Student ID: 000000000
+Major: Computer Science, BS
+Catalog year: 2024-2025
+
+GE SATISFIED
+A1, A2, A3, B1, B2, B3, B4, C2, D1, E, F
+
+GE IN PROGRESS
+V
+
+GE REMAINING
+C1, D2, S, Z
+
+REMAINING REQUIREMENTS
+CS 146 | Data Structures and Algorithms | 3 | major_core
+CS 147 | Computer Architecture | 3 | major_core
+CS 149 | Operating Systems | 3 | major_core
+CS 151 | Object-Oriented Design | 3 | major_core
+CS 152 | Programming Paradigms | 3 | major_core
+CS 154 | Formal Languages and Computability | 3 | major_core
+CS 157A | Introduction to Database Management Systems | 3 | major_core
+CS 160 | Software Engineering | 3 | major_core
+CS 100W | Technical Writing Workshop | 3 | writing
+MATH 161A | Applied Probability and Statistics | 3 | major_support
+
+AMBIGUOUS
+Upper-division CS electives | 6 | Choose 6 units from CS 156, CS 166, CS 174, or CS 185C. Advisor approval may be required.
