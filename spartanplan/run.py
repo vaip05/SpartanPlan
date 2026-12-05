@@ -8,7 +8,7 @@ from uagents import Bureau  # noqa: E402
 
 from spartanplan.agents.coordinator import agent as coordinator  # noqa: E402
 from spartanplan.agents.specialists import AGENTS  # noqa: E402
-from spartanplan.config import BUREAU_PORT, DATA_DIR, WEB_HOST, WEB_PORT  # noqa: E402
+from spartanplan.config import BUREAU_PORT, DATA_DIR, LIVE_CART_ENABLED, WEB_HOST, WEB_PORT  # noqa: E402
 from spartanplan.web import start_web  # noqa: E402
 
 
@@ -48,7 +48,11 @@ def main() -> None:
     print(f"Coordinator:       {coordinator.address}")
     for name in order:
         print(f"{name + ':':<26} {AGENTS[name].address}")
-    print("Mock mode needs no one.SJSU login. Browser mode waits for you to log in and never clicks Finish Enrolling.")
+    print("Mock mode needs no MySJSU login. Browser mode waits for you to log in and never clicks Finish Enrolling.")
+    print(
+        "Live cart clicks:  "
+        + ("ENABLED (SPARTAN_LIVE_CART=true)" if LIVE_CART_ENABLED else "disabled (default; set SPARTAN_LIVE_CART=true only after SJSU authorization)")
+    )
     print(
         "Agent inspector: "
         f"https://agentverse.ai/inspect/?uri=http%3A//127.0.0.1%3A{BUREAU_PORT}&address={coordinator.address}"

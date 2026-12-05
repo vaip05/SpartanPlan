@@ -1,14 +1,22 @@
-"""Add approved classes to a student's own one.SJSU cart.
+"""Add approved classes to a student's own MySJSU / one.SJSU cart.
 
-The student logs in. This module never types a password, never solves a
-CAPTCHA or two-factor prompt, and never clicks Finish Enrolling.
+The student logs in and completes Duo MFA manually. This module never types a
+password, never stores credentials or authentication cookies, never solves a
+CAPTCHA, and never clicks Finish Enrolling.
+
+Live page clicks stay disabled unless SPARTAN_LIVE_CART=true after university
+authorization verifies MySJSU navigation. Unverified selectors must not be
+treated as production-ready.
 """
+
+from __future__ import annotations
 
 import logging
 import time
 from urllib.parse import urlparse
 
-from spartanplan.config import DATA_DIR
+from spartanplan.config import AUTH_WAIT_SECONDS, LIVE_CART_ENABLED, MYSJSU_URL
+from spartanplan.execution import finalize_summary, outcome_row, summarize_message
 
 log = logging.getLogger("spartanplan.browser")
 
@@ -25,7 +33,18 @@ FORBIDDEN = (
     "payment",
 )
 
+# Provisional only. Used when SPARTAN_LIVE_CART=true. Not verified with SJSU.
+_PROVISIONAL_CLASS_FIELD_SELECTORS = (
+    "input[id*='CLASS_NBR']",
+    "input[id*='class_nbr']",
+    "input[name*='CLASS_NBR']",
+    "input[title*='Class Nbr' i]",
+    "input[aria-label*='Class Number' i]",
+    "input[aria-label*='Class Nbr' i]",
+)
+
 _PLAYWRIGHT = None
+_BROWSER = None
 _CONTEXT = None
 
 
@@ -58,6 +77,26 @@ def looks_like_finish_page(text: str) -> bool:
     return "finish enrolling" in body and ("confirm" in body or "submit" in body)
 
 
+def looks_like_auth_page(url: str, text: str = "") -> bool:
+    """Heuristic login / Duo gate. Does not claim a verified MySJSU DOM contract."""
+    target = f"{url} {(text or '')[:2500]}".lower()
+    markers = (
+        "duosecurity",
+        "duo.com",
+        "/login",
+        "signin",
+        "sign in",
+        "log in",
+        "password",
+        "two-factor",
+        "two factor",
+        "passcode",
+        "authenticate",
+        "sso.",
+    )
+    return any(marker in target for marker in markers)
+
+
 def decide_action(body_text: str, buttons: list[str], class_number: str, already: list[str]) -> dict:
     if str(class_number) in already:
         return {"action": "skip", "reason": f"{class_number} is already in the cart."}
@@ -71,23 +110,59 @@ def decide_action(body_text: str, buttons: list[str], class_number: str, already
     return {"action": "add", "button": allowed[0], "class_number": str(class_number)}
 
 
-def _stopped(message: str, added: list[dict], payload: dict) -> dict:
+def _base_result(payload: dict, *, ok: bool, status: str, message: str, classes: list[dict], summary: dict, error: str = "") -> dict:
     return {
-        "ok": False,
-        "error": message,
-        "status": "not_changed" if not added else "partial_cart",
+        "ok": ok,
+        "error": error,
+        "status": status,
         "enrolled": False,
         "finish_enrolling_clicked": False,
-        "classes": added,
-        "count": len(added),
+        "classes": classes,
+        "count": len(classes),
+        "class_numbers": [str(row["class_number"]) for row in classes],
         "student_name": payload.get("student_name"),
+        "semester": payload.get("semester") or payload.get("term"),
         "term": payload.get("term"),
         "mode": "browser",
-        "system": "one.SJSU",
+        "system": "one.SJSU / MySJSU",
         "message": message,
         "stopped_before": "Finish Enrolling",
-        "confidence": 1,
+        "confidence": 1 if not ok else 0.9,
+        "summary": summary,
+        "successful": summary.get("successful") or [],
+        "failed": summary.get("failed") or [],
+        "skipped": summary.get("skipped") or [],
+        "live_automation": bool(payload.get("live_automation") and LIVE_CART_ENABLED),
+        "approval_verified": bool(payload.get("approved")),
     }
+
+
+def _stopped(message: str, added: list[dict], payload: dict, *, failed: list[dict] | None = None, skipped: list[dict] | None = None) -> dict:
+    successful = [
+        outcome_row(row["class_number"], "successful", "Added to the shopping cart.", row) for row in added
+    ]
+    failed = list(failed or [])
+    skipped = list(skipped or [])
+    remaining = {
+        str(meeting["class_number"])
+        for meeting in payload.get("meetings") or added
+    } - {str(row["class_number"]) for row in added} - {
+        str(row["class_number"]) for row in failed
+    } - {str(row["class_number"]) for row in skipped}
+    for number in sorted(remaining):
+        meeting = next((row for row in (payload.get("meetings") or []) if str(row["class_number"]) == number), None)
+        failed.append(outcome_row(number, "failed", message, meeting))
+    summary = finalize_summary(successful, failed, skipped)
+    status = "not_changed" if not added else "partial_cart"
+    return _base_result(
+        payload,
+        ok=False,
+        status=status,
+        message=message,
+        classes=added,
+        summary=summary,
+        error=message,
+    )
 
 
 def _button_labels(page) -> list[str]:
@@ -106,15 +181,8 @@ def _button_labels(page) -> list[str]:
 
 
 def _class_field(page):
-    selectors = [
-        "input[id*='CLASS_NBR']",
-        "input[id*='class_nbr']",
-        "input[name*='CLASS_NBR']",
-        "input[title*='Class Nbr' i]",
-        "input[aria-label*='Class Number' i]",
-        "input[aria-label*='Class Nbr' i]",
-    ]
-    for selector in selectors:
+    """Provisional selectors only — gated by LIVE_CART_ENABLED."""
+    for selector in _PROVISIONAL_CLASS_FIELD_SELECTORS:
         field = page.locator(selector)
         if field.count():
             element = field.first
@@ -143,11 +211,186 @@ def _click_label(page, label: str) -> None:
     raise RuntimeError(f"The Add to Cart control {label!r} disappeared before it could be used.")
 
 
-def add_to_cart(payload: dict, meetings: list[dict]) -> dict:
-    """Open one.SJSU and add the approved class numbers. Leaves the browser open."""
-    global _PLAYWRIGHT, _CONTEXT
+def _launch_ephemeral_browser():
+    """Headed Chromium with an in-memory context. No cookie/profile persistence."""
+    global _PLAYWRIGHT, _BROWSER, _CONTEXT
+    from playwright.sync_api import sync_playwright
+
+    playwright = sync_playwright().start()
+    browser = playwright.chromium.launch(headless=False)
+    context = browser.new_context(viewport={"width": 1280, "height": 900})
+    _PLAYWRIGHT = playwright
+    _BROWSER = browser
+    _CONTEXT = context
+    page = context.new_page()
+    return page
+
+
+def _wait_for_authentication(page, payload: dict) -> dict | None:
+    """Wait for the student to finish MySJSU login + Duo. Returns a stop result on timeout."""
+    deadline = time.time() + AUTH_WAIT_SECONDS
+    authenticated = False
+    while time.time() < deadline:
+        try:
+            url = page.url
+            body = page.inner_text("body")
+        except Exception:
+            url = ""
+            body = ""
+        if host_ok(url) and not looks_like_auth_page(url, body):
+            authenticated = True
+            break
+        page.wait_for_timeout(1000)
+    if authenticated:
+        return None
+    return _stopped(
+        "Authentication timed out. Log into MySJSU yourself (including Duo MFA) and try again. "
+        "SpartanPlan does not type passwords or store authentication cookies.",
+        [],
+        payload,
+    )
+
+
+def _guided_without_live_clicks(page, payload: dict, meetings: list[dict]) -> dict:
+    """Open MySJSU after login but do not click unverified cart controls."""
+    semester = payload.get("semester") or payload.get("term") or "Spring 2027"
+    numbers = [str(meeting["class_number"]) for meeting in meetings]
+    skipped = [
+        outcome_row(
+            meeting["class_number"],
+            "skipped",
+            (
+                f"Live MySJSU cart clicks are disabled. After selecting {semester}, "
+                f"manually search class {meeting['class_number']} and add only that approved section."
+            ),
+            meeting,
+        )
+        for meeting in meetings
+    ]
+    summary = finalize_summary([], [], skipped)
+    message = (
+        summarize_message(summary, "browser-guided")
+        + f" Browser stayed open at {MYSJSU_URL}. Approved class numbers for {semester}: "
+        + ", ".join(numbers)
+        + ". Set SPARTAN_LIVE_CART=true only after university authorization verifies navigation."
+    )
     try:
-        from playwright.sync_api import sync_playwright
+        # Leave the student on the portal; do not invent cart navigation clicks.
+        page.bring_to_front()
+    except Exception:
+        pass
+    result = _base_result(
+        payload,
+        ok=True,
+        status="awaiting_manual_cart",
+        message=message,
+        classes=[],
+        summary=summary,
+    )
+    result["confidence"] = 1
+    result["source"] = (
+        "Authenticated MySJSU browser session opened in headed Chromium. "
+        "No credentials or cookies were stored. Live Add-to-Cart automation is disabled."
+    )
+    result["live_automation"] = False
+    return result
+
+
+def _live_add(page, payload: dict, meetings: list[dict]) -> dict:
+    """Provisional automation path. Requires SPARTAN_LIVE_CART=true."""
+    deadline = time.time() + AUTH_WAIT_SECONDS
+    ready = False
+    while time.time() < deadline:
+        try:
+            body = page.inner_text("body")
+        except Exception:
+            body = ""
+        if host_ok(page.url) and page_matches_cart(body) and not looks_like_auth_page(page.url, body):
+            ready = True
+            break
+        page.wait_for_timeout(1000)
+    if not ready:
+        return _stopped(
+            "Stopped. Open the enrollment shopping cart for the approved term yourself. "
+            "Live automation will not invent navigation clicks beyond the provisional cart page.",
+            [],
+            payload,
+        )
+
+    added = []
+    failed = []
+    skipped = []
+    for meeting in meetings:
+        class_number = str(meeting["class_number"])
+        if not host_ok(page.url):
+            return _stopped("Stopped because the page left sjsu.edu before the class was added.", added, payload, failed=failed, skipped=skipped)
+        try:
+            body = page.inner_text("body")
+        except Exception:
+            body = ""
+        decision = decide_action(body, _button_labels(page), class_number, [str(row["class_number"]) for row in added])
+        if decision["action"] == "stop":
+            return _stopped(decision["reason"], added, payload, failed=failed, skipped=skipped)
+        if decision["action"] == "skip":
+            skipped.append(outcome_row(class_number, "skipped", decision["reason"], meeting))
+            continue
+        field = _class_field(page)
+        if field is None:
+            failed.append(outcome_row(class_number, "failed", "Could not find a class number field with provisional selectors.", meeting))
+            return _stopped(
+                f"Could not find the class number field for {class_number}. Stopped.",
+                added,
+                payload,
+                failed=failed,
+                skipped=skipped,
+            )
+        field.fill("")
+        field.fill(class_number)
+        try:
+            _click_label(page, decision["button"])
+        except Exception as exc:
+            log.warning("Cart click stopped: %s", exc)
+            failed.append(outcome_row(class_number, "failed", str(exc), meeting))
+            return _stopped(str(exc), added, payload, failed=failed, skipped=skipped)
+        page.wait_for_timeout(1500)
+        body = page.inner_text("body")
+        if looks_like_finish_page(body):
+            return _stopped(
+                "Stopped on the final enrollment confirmation. Finish Enrolling was not clicked.",
+                added,
+                payload,
+                failed=failed,
+                skipped=skipped,
+            )
+        if class_number not in body:
+            failed.append(outcome_row(class_number, "failed", f"Class {class_number} did not appear in the cart.", meeting))
+            return _stopped(f"Class {class_number} did not appear in the cart. Stopped.", added, payload, failed=failed, skipped=skipped)
+        added.append(meeting)
+
+    successful = [outcome_row(row["class_number"], "successful", "Added to the shopping cart.", row) for row in added]
+    summary = finalize_summary(successful, failed, skipped)
+    result = _base_result(
+        payload,
+        ok=bool(added) and not failed,
+        status="in_shopping_cart" if added and not failed else ("partial_cart" if added else "not_changed"),
+        message=summarize_message(summary, "browser-live"),
+        classes=added,
+        summary=summary,
+    )
+    result["source"] = (
+        "Provisional live MySJSU cart automation. Browser left open for review. "
+        "Credentials and cookies were not persisted by SpartanPlan."
+    )
+    result["live_automation"] = True
+    return result
+
+
+def add_to_cart(payload: dict, meetings: list[dict]) -> dict:
+    """Open MySJSU in headed Chromium after student approval. Leaves the browser open."""
+    live = bool(payload.get("live_automation") and LIVE_CART_ENABLED)
+    payload = {**payload, "meetings": meetings, "live_automation": live}
+    try:
+        page = _launch_ephemeral_browser()
     except Exception as exc:
         return _stopped(
             f"Browser mode needs Playwright ({exc}). Nothing was clicked. Install it with "
@@ -156,89 +399,16 @@ def add_to_cart(payload: dict, meetings: list[dict]) -> dict:
             payload,
         )
 
-    profile = DATA_DIR / "browser-profile"
-    profile.mkdir(parents=True, exist_ok=True)
-    playwright = sync_playwright().start()
-    _PLAYWRIGHT = playwright
-    context = playwright.chromium.launch_persistent_context(
-        str(profile),
-        headless=False,
-        viewport={"width": 1280, "height": 900},
-    )
-    _CONTEXT = context
-    page = context.pages[0] if context.pages else context.new_page()
-    page.goto("https://one.sjsu.edu/", wait_until="domcontentloaded")
-    deadline = time.time() + 180
-    ready = False
-    while time.time() < deadline:
-        try:
-            body = page.inner_text("body")
-        except Exception:
-            body = ""
-        if host_ok(page.url) and page_matches_cart(body):
-            ready = True
-            break
-        page.wait_for_timeout(1000)
-    if not ready:
-        return _stopped(
-            "Stopped. Log in yourself and open the enrollment shopping cart. "
-            "SpartanPlan does not type your password or complete two-factor prompts.",
-            [],
-            payload,
-        )
+    try:
+        page.goto(MYSJSU_URL, wait_until="domcontentloaded")
+    except Exception as exc:
+        return _stopped(f"Navigation error opening MySJSU: {exc}", [], payload)
 
-    added = []
-    for meeting in meetings:
-        class_number = str(meeting["class_number"])
-        if not host_ok(page.url):
-            return _stopped("Stopped because the page left sjsu.edu before the class was added.", added, payload)
-        try:
-            body = page.inner_text("body")
-        except Exception:
-            body = ""
-        decision = decide_action(body, _button_labels(page), class_number, [row["class_number"] for row in added])
-        if decision["action"] == "stop":
-            return _stopped(decision["reason"], added, payload)
-        if decision["action"] == "skip":
-            added.append(meeting)
-            continue
-        field = _class_field(page)
-        if field is None:
-            return _stopped(f"Could not find the class number field for {class_number}. Stopped.", added, payload)
-        field.fill("")
-        field.fill(class_number)
-        try:
-            _click_label(page, decision["button"])
-        except Exception as exc:
-            log.warning("Cart click stopped: %s", exc)
-            return _stopped(str(exc), added, payload)
-        page.wait_for_timeout(1500)
-        body = page.inner_text("body")
-        if looks_like_finish_page(body):
-            return _stopped(
-                "Stopped on the final enrollment confirmation. Finish Enrolling was not clicked.",
-                added,
-                payload,
-            )
-        if class_number not in body:
-            return _stopped(f"Class {class_number} did not appear in the cart. Stopped.", added, payload)
-        added.append(meeting)
+    auth_error = _wait_for_authentication(page, payload)
+    if auth_error is not None:
+        return auth_error
 
-    count = len(added)
-    return {
-        "ok": True,
-        "status": "in_shopping_cart",
-        "enrolled": False,
-        "finish_enrolling_clicked": False,
-        "classes": added,
-        "count": count,
-        "class_numbers": [row["class_number"] for row in added],
-        "student_name": payload.get("student_name"),
-        "term": payload.get("term"),
-        "mode": "browser",
-        "system": "one.SJSU shopping cart",
-        "message": f"EnrollmentCartAgent added {count} approved classes to the shopping cart.",
-        "stopped_before": "Finish Enrolling",
-        "confidence": 0.9,
-        "source": "Authenticated one.SJSU session. The browser was left open so you can review the cart.",
-    }
+    if not live:
+        return _guided_without_live_clicks(page, payload, meetings)
+
+    return _live_add(page, payload, meetings)

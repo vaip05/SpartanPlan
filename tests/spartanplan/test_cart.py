@@ -1,8 +1,16 @@
 import unittest
 
-from spartanplan.browser_cart import assert_click_allowed, button_allowed, decide_action, host_ok, page_matches_cart
+from spartanplan.browser_cart import (
+    assert_click_allowed,
+    button_allowed,
+    decide_action,
+    host_ok,
+    looks_like_auth_page,
+    page_matches_cart,
+)
 from spartanplan.cart import place_cart
 from spartanplan.catalog import close_section, reset_overrides, sections_for
+from spartanplan.execution import build_execution_request
 from spartanplan.preferences import DEFAULT_PREFERENCES
 from spartanplan.scheduler import plan_schedules
 
@@ -32,6 +40,7 @@ class CartTests(unittest.TestCase):
             "meetings": self.schedule["meetings"],
             "mode": "mock",
             "term": "Spring 2027",
+            "semester": "Spring 2027",
             "student_name": "Maya Chen",
             "preferences": self.prefs,
         }
@@ -47,8 +56,13 @@ class CartTests(unittest.TestCase):
         self.assertFalse(result["finish_enrolling_clicked"])
         self.assertEqual(result["count"], len(self.schedule["class_numbers"]))
         self.assertEqual(result["class_numbers"], self.schedule["class_numbers"])
+        self.assertEqual(result["summary"]["successful_count"], len(self.schedule["class_numbers"]))
+        self.assertEqual(result["summary"]["failed_count"], 0)
+        self.assertEqual(result["summary"]["skipped_count"], 0)
         self.assertIn("Finish Enrolling", result["stopped_before"])
-        self.assertIn("shopping cart", result["message"])
+        self.assertIn("successful", result["message"])
+        self.assertEqual(result["semester"], "Spring 2027")
+        self.assertFalse(result["live_automation"])
 
     def test_finish_enrolling_is_refused(self):
         result = place_cart(self._payload(click_finish=True))
@@ -58,6 +72,14 @@ class CartTests(unittest.TestCase):
         self.assertFalse(result["finish_enrolling_clicked"])
         self.assertEqual(result["classes"], [])
         self.assertIn("Finish Enrolling", result["error"])
+
+    def test_drop_and_swap_are_refused(self):
+        dropped = place_cart(self._payload(allow_drop=True))
+        swapped = place_cart(self._payload(allow_swap=True))
+
+        self.assertFalse(dropped["ok"])
+        self.assertFalse(swapped["ok"])
+        self.assertIn("drop or swap", dropped["error"])
 
     def test_missing_approval_and_mismatched_class_list_do_not_add_anything(self):
         unapproved = place_cart(self._payload(approved=False))
@@ -76,6 +98,29 @@ class CartTests(unittest.TestCase):
         self.assertFalse(result["enrolled"])
         self.assertEqual(result["status"], "not_changed")
 
+    def test_duplicate_class_numbers_are_skipped_in_mock(self):
+        meetings = list(self.schedule["meetings"])
+        meetings.append(dict(meetings[0]))
+        numbers = [str(row["class_number"]) for row in meetings]
+        result = place_cart(self._payload(meetings=meetings, class_numbers=numbers))
+
+        self.assertTrue(result["ok"])
+        self.assertEqual(result["summary"]["skipped_count"], 1)
+        self.assertEqual(result["count"], len(self.schedule["class_numbers"]))
+
+    def test_execution_request_never_carries_credentials(self):
+        request = build_execution_request(
+            self._payload(password="secret", cookies={"sid": "abc"}, credential="nope")
+        )
+
+        self.assertTrue(request["approved"])
+        self.assertEqual(request["semester"], "Spring 2027")
+        self.assertNotIn("password", request)
+        self.assertNotIn("cookies", request)
+        self.assertNotIn("credential", request)
+        self.assertFalse(request["allow_enroll"])
+        self.assertTrue(request["replacement_requires_approval"])
+
     def test_browser_controls_cannot_finish_enrollment(self):
         self.assertFalse(button_allowed("Finish Enrolling"))
         self.assertFalse(button_allowed("Submit Enrollment"))
@@ -87,6 +132,9 @@ class CartTests(unittest.TestCase):
         self.assertTrue(host_ok("https://one.sjsu.edu/psp/class"))
         self.assertFalse(host_ok("https://example.com/cart"))
         self.assertTrue(page_matches_cart("Enrollment Shopping Cart\nClass Nbr"))
+        self.assertTrue(looks_like_auth_page("https://login.sjsu.edu/", "Enter password"))
+        self.assertTrue(looks_like_auth_page("https://api-123.duosecurity.com/frame"))
+        self.assertFalse(looks_like_auth_page("https://one.sjsu.edu/psp/cs90prd/EMPLOYEE/SA/c/SA_LEARNER_SERVICES.SSR_SSENRL_CART.GBL", "Shopping Cart"))
         decision = decide_action(
             "Finish Enrolling\nConfirm your classes\nSubmit",
             ["Finish Enrolling", "Submit"],

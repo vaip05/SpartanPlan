@@ -8,6 +8,7 @@ from spartanplan.protocol import new_protocol
 
 from spartanplan.config import (
     CART_SEED,
+    CART_TIMEOUT_SECONDS,
     CATALOG_SEED,
     DEGREE_AUDIT_SEED,
     DOCUMENT_READER_SEED,
@@ -51,9 +52,11 @@ def _make(display: str, slug: str, seed: str, tasks: list[str]) -> Agent:
         log.info("%s start %s session=%s", display, msg.task, msg.session_id)
         try:
             payload = json.loads(msg.payload_json or "{}")
+            # Browser cart waits for manual MySJSU login + Duo MFA.
+            timeout = CART_TIMEOUT_SECONDS if msg.task == "place_cart" else TASK_TIMEOUT_SECONDS
             result = await asyncio.wait_for(
                 asyncio.to_thread(handle_task, msg.task, payload),
-                timeout=TASK_TIMEOUT_SECONDS,
+                timeout=timeout,
             )
             ok = bool(result.get("ok", True))
             error = result.get("error") or ""

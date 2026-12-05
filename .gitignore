@@ -6,4 +6,5 @@ __pycache__/
 agent1*_data.json
 spartanplan/data/sessions/
 spartanplan/data/logs/
+# Legacy path; current browser mode uses an ephemeral Playwright context.
 spartanplan/data/browser-profile/

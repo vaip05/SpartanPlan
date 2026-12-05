@@ -21,7 +21,7 @@ Start it with `python -m spartanplan`. That process is a Fetch.ai `Bureau`: one 
 | PrerequisiteCheckerAgent | Drops courses whose prerequisites are not already completed. |
 | SchedulePlannerAgent | Builds schedules with no time conflicts, duplicate courses, missing labs, unit-limit violations, or invalid career/session combinations. |
 | ScheduleRankingAgent | Orders schedules by graduation progress, an easier week, or open seats. |
-| EnrollmentCartAgent | Adds only the approved classes to the cart, then stops. |
+| EnrollmentCartAgent | MySJSU shopping-cart **execution** agent. Adds only approved class numbers after verified student approval, returns a successful/failed/skipped summary, then stops. |
 | MonitoringAgent | Watches for closed sections, instructor changes, and time changes, then proposes a replacement. |
 
 The coordinator does not run a fixed pipeline. An unreadable file stops before the audit. An unsupported major stops before the catalog search. A missing prerequisite removes that course and says why. A full section is replaced before anything is added to the cart. If no schedule fits, one preference is relaxed at a time. Follow-up questions such as "What classes do I still need?" are answered from the saved session.
@@ -57,16 +57,26 @@ python -m spartanplan.demo
 
 ## Modes
 
-**Mock mode** uses the demo catalog and a simulated shopping cart. It does not contact one.SJSU. Course numbers and titles follow the public SJSU Computer Science curriculum. Times, rooms, seats, and instructors are demo data.
+**Mock mode** uses the demo catalog and a simulated shopping cart. It does not contact MySJSU / one.SJSU. Course numbers and titles follow the public SJSU Computer Science curriculum. Times, rooms, seats, and instructors are demo data. Use this for local testing without touching a real student account.
 
-**Browser mode** runs only after the student approves a class list. A visible browser opens at one.sjsu.edu. The student logs in, including any two-factor prompt. SpartanPlan never asks for or types a password, never solves a CAPTCHA, and never clicks Finish Enrolling. If the page is not the shopping cart, or the class number does not appear after Add to Cart, it stops. Install the optional browser package first:
+**Browser mode** runs only after the student approves a class list. Headed Chromium (`headless=False`) opens the MySJSU portal. The student enters credentials and completes Duo MFA manually. SpartanPlan never asks for, types, transmits, or stores passwords or authentication cookies. It never enrolls, drops, or swaps classes, and never clicks Finish Enrolling. Replacement sections still require a fresh approval.
+
+Live Add-to-Cart clicks stay **disabled by default** (`SPARTAN_LIVE_CART=false`). Until university authorization verifies real MySJSU navigation, browser mode opens the portal after login and returns a guided summary listing each approved class as skipped rather than inventing unverified page selectors. Set `SPARTAN_LIVE_CART=true` only after those selectors are verified.
 
 ```bash
-pip install playwright
+pip install -r requirements.txt
 playwright install chromium
 ```
 
-Then choose **Browser cart** in the form. The login profile stays in `spartanplan/data/browser-profile/` and is not committed.
+Then choose **Browser cart** in the form. Browser sessions are ephemeral (no on-disk login profile).
+
+### Cart execution flow
+
+1. Ranked schedules appear in **review**. Select one.
+2. Confirm the exact class numbers. Approve adding them to the shopping cart.
+3. The coordinator sends a structured `place_cart` task (semester, class numbers, verified approval) to EnrollmentCartAgent.
+4. Mock mode simulates the cart. Browser mode launches Playwright, waits for authentication, then either guides manual adds or (if live cart is enabled) uses provisional cart controls.
+5. The agent returns a summary of **successful**, **failed**, and **skipped** additions. Nothing is enrolled.
 
 ## Tests
 
@@ -86,7 +96,12 @@ SpartanPlan runs the demo with no keys. These environment variables are optional
 | `SPARTAN_WEB_PORT` | `8080` | Web desk port |
 | `SPARTAN_USE_MAILBOX` | `true` | Register the coordinator on Agentverse and accept ASI:One chat |
 | `SPARTAN_STEP_DELAY` | `0.45` | Pause between specialists so the desk log is visible |
-| `SPARTAN_DATA_DIR` | `spartanplan/data` | Sessions, logs, and the browser profile |
+| `SPARTAN_TASK_TIMEOUT` | `30` | Specialist task timeout (seconds) |
+| `SPARTAN_CART_TIMEOUT` | `300` | Cart execution timeout (covers manual login + Duo) |
+| `SPARTAN_AUTH_WAIT` | `180` | Max seconds to wait for MySJSU authentication |
+| `SPARTAN_LIVE_CART` | `false` | Enable provisional live Add-to-Cart clicks (keep off until SJSU authorization) |
+| `SPARTAN_MYSJSU_URL` | SJSU Okta → Campus Solutions SSO URL | Portal URL opened in browser mode |
+| `SPARTAN_DATA_DIR` | `spartanplan/data` | Sessions and logs |
 | `SPARTAN_COORDINATOR_SEED` and the other `SPARTAN_*_SEED` values | local dev seeds | Stable agent addresses |
 
 The coordinator speaks the Fetch.ai chat protocol, so ASI:One can message it after the mailbox is connected. While `python agent.py` is running, open the Agentverse inspector link printed at startup, sign in, and choose **Connect** then **Mailbox**. In ASI:One, mention `@spartanplan`. `plan demo` runs Maya Chen's plan. The web desk remains the full interface.

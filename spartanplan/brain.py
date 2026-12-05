@@ -8,6 +8,7 @@ import copy
 from datetime import datetime, timezone
 from uuid import uuid4
 
+from spartanplan.config import LIVE_CART_ENABLED
 from spartanplan.intents import interpret
 from spartanplan.preferences import next_relaxation, normalize_preferences, preference_summary
 
@@ -130,15 +131,22 @@ def build_payload(state: dict, action: dict) -> dict:
         schedule = selected_schedule(state)
         return {
             "approved": bool(approval.get("confirmed")),
+            "approval_verified": bool(approval.get("confirmed")),
             "click_finish": False,
             "finish_enrolling": False,
+            "allow_enroll": False,
+            "allow_drop": False,
+            "allow_swap": False,
             "class_numbers": approval.get("class_numbers") or [],
             "meetings": schedule["meetings"] if schedule else [],
             "mode": state.get("mode") or "mock",
+            "live_automation": LIVE_CART_ENABLED and (state.get("mode") == "browser"),
             "schedule_id": state.get("selected_schedule_id"),
+            "semester": term,
             "term": term,
             "student_name": state.get("student_name"),
             "preferences": prefs,
+            "replacement_requires_approval": True,
         }
     if task == "monitor":
         cart = state.get("cart") or {}
@@ -227,7 +235,14 @@ def _start(state: dict, event: dict) -> list[dict]:
         _say(
             state,
             "CoordinatorAgent",
-            "Browser mode opens one.SJSU only after you approve a schedule. Your password is never requested, and Finish Enrolling is never clicked.",
+            "Browser mode opens MySJSU / one.SJSU only after you approve a schedule. "
+            "You enter credentials and Duo MFA yourself. Passwords and cookies are never stored. "
+            "Finish Enrolling is never clicked. "
+            + (
+                "Live Add-to-Cart clicks are enabled (SPARTAN_LIVE_CART=true)."
+                if LIVE_CART_ENABLED
+                else "Live Add-to-Cart clicks stay disabled until SPARTAN_LIVE_CART=true after university authorization."
+            ),
             "warn",
         )
     state["phase"] = "reading"
@@ -568,7 +583,12 @@ def _after_verify(state: dict, payload: dict) -> list[dict]:
         return []
     _say(state, "CurrentClassSearchAgent", "CurrentClassSearchAgent confirmed the approved sections are still open.", "done", payload.get("confidence"))
     state["phase"] = "carting"
-    _say(state, "EnrollmentCartAgent", "EnrollmentCartAgent is adding only the approved classes to the shopping cart.", "working")
+    _say(
+        state,
+        "EnrollmentCartAgent",
+        "EnrollmentCartAgent (shopping-cart execution) received the approved semester and class numbers.",
+        "working",
+    )
     return [_call(state, "place_cart")]
 
 
@@ -607,11 +627,28 @@ def _after_cart(state: dict, payload: dict) -> list[dict]:
     state["explicit_approval"] = None
     state["phase"] = "monitoring"
     state["error"] = None
-    _say(state, "EnrollmentCartAgent", payload.get("message") or "The approved classes are in the shopping cart.", "done", payload.get("confidence"), [payload.get("source")] if payload.get("source") else [])
+    summary = payload.get("summary") or {}
+    detail = payload.get("message") or "Cart execution finished."
+    if summary:
+        detail = (
+            f"{detail} "
+            f"Successful: {summary.get('successful_count', 0)}; "
+            f"failed: {summary.get('failed_count', 0)}; "
+            f"skipped: {summary.get('skipped_count', 0)}."
+        )
     _say(
         state,
         "EnrollmentCartAgent",
-        "Finish Enrolling was not clicked. Review the cart and complete enrollment yourself.",
+        detail,
+        "done",
+        payload.get("confidence"),
+        [payload.get("source")] if payload.get("source") else [],
+    )
+    _say(
+        state,
+        "EnrollmentCartAgent",
+        "Finish Enrolling was not clicked. Review the cart and complete enrollment yourself. "
+        "Any replacement course still needs a fresh approval.",
         "warn",
         1,
     )

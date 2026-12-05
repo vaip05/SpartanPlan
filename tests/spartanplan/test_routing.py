@@ -74,7 +74,9 @@ class RoutingTests(unittest.TestCase):
         self.assertFalse(state["cart"]["enrolled"])
         self.assertFalse(state["cart"]["finish_enrolling_clicked"])
         self.assertEqual(state["cart"]["class_numbers"], chosen["class_numbers"])
-        self.assertIn("EnrollmentCartAgent added", state["cart"]["message"])
+        self.assertIn("EnrollmentCartAgent", state["cart"]["message"])
+        self.assertIn("successful", state["cart"]["message"])
+        self.assertGreater(state["cart"]["summary"]["successful_count"], 0)
         self.assertIn("Finish Enrolling was not clicked.", text + "\n" + "\n".join(_texts(state)))
 
         before = list(state["routes"])

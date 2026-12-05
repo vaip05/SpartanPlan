@@ -18,7 +18,14 @@ from uagents_core.contrib.protocols.chat import (
 from spartanplan.agents.specialists import BY_TASK
 from spartanplan.brain import build_payload, new_session, reduce
 from spartanplan.bridge import drain
-from spartanplan.config import BUREAU_PORT, COORDINATOR_SEED, TASK_TIMEOUT_SECONDS, USE_MAILBOX, WEB_PORT
+from spartanplan.config import (
+    BUREAU_PORT,
+    CART_TIMEOUT_SECONDS,
+    COORDINATOR_SEED,
+    TASK_TIMEOUT_SECONDS,
+    USE_MAILBOX,
+    WEB_PORT,
+)
 from spartanplan.documents import load_sample_documents
 from spartanplan.memory import get as load_session
 from spartanplan.memory import pending_states, save
@@ -174,19 +181,28 @@ async def handle_job(ctx: Context, job: dict) -> None:
         log.exception("Job failed: %s", kind)
 
 
+def _pending_timeout_seconds(task: str | None) -> float:
+    # Browser cart waits for manual MySJSU login + Duo MFA.
+    if task == "place_cart":
+        return CART_TIMEOUT_SECONDS
+    return TASK_TIMEOUT_SECONDS
+
+
 @agent.on_interval(period=0.4)
 async def pump(ctx: Context):
     for job in drain():
         await handle_job(ctx, job)
     now = time.monotonic()
     for snapshot in pending_states():
+        limit = _pending_timeout_seconds(snapshot.get("pending_task"))
         since = snapshot.get("pending_since") or now
-        if now - since < TASK_TIMEOUT_SECONDS:
+        if now - since < limit:
             continue
         current = load_session(snapshot["id"])
         if current is None or current.get("pending_request") != snapshot.get("pending_request"):
             continue
-        if not current.get("pending_since") or now - current["pending_since"] < TASK_TIMEOUT_SECONDS:
+        current_limit = _pending_timeout_seconds(current.get("pending_task"))
+        if not current.get("pending_since") or now - current["pending_since"] < current_limit:
             continue
         log.warning("timeout %s %s", current["id"], current.get("pending_task"))
         actions = reduce(current, {"type": "timeout"})

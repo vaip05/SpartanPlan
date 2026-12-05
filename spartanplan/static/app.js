@@ -230,11 +230,22 @@ function renderCart(session) {
   const changes = (monitor?.changes || [])
     .map((change) => `<div class="flag warn">${escapeHtml(change.detail)}</div>`)
     .join("");
+  const summary = cart.summary || {};
+  const outcome = (items, label) =>
+    (items || []).length
+      ? `<div class="flag ${label === "successful" ? "ok" : "warn"}"><strong>${escapeHtml(label)}</strong>: ${(items || [])
+          .map((item) => `${escapeHtml(item.class_number)}${item.reason ? ` (${escapeHtml(item.reason)})` : ""}`)
+          .join("; ")}</div>`
+      : "";
   $("cart").innerHTML = `<div class="cart-block">
     <div class="stamp">NOT ENROLLED</div>
     <p><strong>${escapeHtml(cart.system)}</strong></p>
     <p>${escapeHtml(cart.message || "")}</p>
-    <p>Status: ${escapeHtml(cart.status)}. Finish Enrolling clicked: ${cart.finish_enrolling_clicked ? "yes" : "no"}.</p>
+    <p>Status: ${escapeHtml(cart.status)}. Semester: ${escapeHtml(cart.semester || cart.term || "—")}. Finish Enrolling clicked: ${cart.finish_enrolling_clicked ? "yes" : "no"}. Live automation: ${cart.live_automation ? "on" : "off"}.</p>
+    <p>Summary — successful: ${summary.successful_count ?? 0}, failed: ${summary.failed_count ?? 0}, skipped: ${summary.skipped_count ?? 0}.</p>
+    ${outcome(cart.successful || summary.successful, "successful")}
+    ${outcome(cart.failed || summary.failed, "failed")}
+    ${outcome(cart.skipped || summary.skipped, "skipped")}
     ${rows}
     <div class="actions">
       <button type="button" id="recheck">Ask if anything filled up</button>
@@ -397,8 +408,8 @@ $("ask").addEventListener("submit", async (event) => {
 
 $("run-mode").addEventListener("change", () => {
   $("mode-note").textContent = $("run-mode").value === "browser"
-    ? "After you approve, a browser window opens at one.sjsu.edu. Log in yourself. SpartanPlan never types your password, never solves two-factor prompts, and stops before Finish Enrolling."
-    : "Mock mode never contacts one.SJSU. The cart you see is simulated, and final enrollment is not submitted.";
+    ? "After you approve, headed Chromium opens MySJSU. Log in and complete Duo yourself. Passwords and cookies are never stored. Live Add-to-Cart clicks stay off unless SPARTAN_LIVE_CART=true. Finish Enrolling is never clicked."
+    : "Mock mode never contacts MySJSU. The cart you see is simulated, and final enrollment is not submitted.";
 });
 
 setInterval(refresh, 800);

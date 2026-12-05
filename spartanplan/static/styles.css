@@ -149,6 +149,7 @@ fieldset {
 }
 .flag { padding: 0.75rem 0.9rem; margin: 0.5rem 0; }
 .flag.warn { border-color: #e4c48a; background: var(--gold-soft); }
+.flag.ok { border-color: #9cbc9a; background: #f2f7f1; }
 .schedules { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 0.8rem; }
 .card { padding: 0.9rem; }
 .card header { display: flex; justify-content: space-between; gap: 0.5rem; align-items: baseline; }

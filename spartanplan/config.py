@@ -17,6 +17,15 @@ BUREAU_PORT = int(os.getenv("SPARTAN_PORT", "8041"))
 USE_MAILBOX = os.getenv("SPARTAN_USE_MAILBOX", "true").lower() == "true"
 STEP_DELAY_SECONDS = float(os.getenv("SPARTAN_STEP_DELAY", "0.45"))
 TASK_TIMEOUT_SECONDS = float(os.getenv("SPARTAN_TASK_TIMEOUT", "30"))
+# Browser cart waits for manual login + Duo; keep this well above auth wait.
+CART_TIMEOUT_SECONDS = float(os.getenv("SPARTAN_CART_TIMEOUT", "300"))
+AUTH_WAIT_SECONDS = float(os.getenv("SPARTAN_AUTH_WAIT", "180"))
+# Live MySJSU clicks stay off until university authorization verifies navigation.
+LIVE_CART_ENABLED = os.getenv("SPARTAN_LIVE_CART", "false").lower() == "true"
+MYSJSU_URL = os.getenv(
+    "SPARTAN_MYSJSU_URL",
+    "https://sjsu.okta.com/app/sanjosestateuniversity_psghcampussolutions_1/exkk56vvg5sVa0tkH0x7/sso/saml",
+)
 UNIT_CAP = 18
 
 COORDINATOR_SEED = os.getenv("SPARTAN_COORDINATOR_SEED", "spartanplan-coordinator-dev")
